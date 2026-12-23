@@ -21,6 +21,7 @@ class Database:
         self, phenotype, sex, tech=None,
         min_pass: int = 0, min_observed: int = 0, min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> SampleFilter:
         return SampleFilter.parse(
             phenotype_tokens=phenotype or [],
@@ -30,6 +31,7 @@ class Database:
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
 
     def query(
@@ -45,9 +47,11 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         params = QueryParams(chrom=chrom, pos=pos, filter=sf, ref=ref, alt=alt)
         return self._engine.query(params)
@@ -63,9 +67,11 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         return self._engine.query_batch(chrom, variants, sf)
 
@@ -79,6 +85,7 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple chromosomes, preserving input order.
 
@@ -97,6 +104,7 @@ class Database:
         """
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         return self._engine.query_batch_multi(variants, sf)
 
@@ -112,9 +120,11 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         return self._engine.query_region(chrom, start, end, sf)
 
@@ -166,6 +176,7 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple genomic regions (may span chromosomes).
 
@@ -182,6 +193,7 @@ class Database:
         """
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         return self._engine.query_region_multi(regions, sf)
 
@@ -204,10 +216,12 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> dict:
         from .dump import dump_database, _build_groups
         base_sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         groups = _build_groups(
             self._engine, base_sf, by_sex, by_tech,
@@ -230,9 +244,11 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> dict:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         from .annotate import annotate_vcf as _annotate
         return _annotate(self._engine, input_vcf, output_vcf, sf, n_workers=n_workers)

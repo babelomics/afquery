@@ -173,6 +173,13 @@ def _print_carriers(carriers, variant_key, fmt: str) -> None:
             click.echo(fmt_row.format(*row))
 
 
+_EXCLUDE_NO_COVERAGE_HELP = (
+    "Where a WES tech fails an active coverage criterion (--min-pass, --min-observed, "
+    "--min-quality-evidence, or the --min-covered of the database), drop all its samples, "
+    "carriers included, as if its BED did not cover the position: AC, AN and n_eligible go "
+    "down and N_NO_COVERAGE is 0. This biases AF upwards. (default: false)"
+)
+
 _CLI_HELP = f"""\
 AFQuery v{__version__} — bitmap-indexed allele frequency engine for local genomic cohorts.
 
@@ -202,9 +209,11 @@ def cli():
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries (het|hom|hemi|fail) per WES tech for hom-ref to be assumed. (default: 0 = disabled)")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only — created with --min-dp/--min-gq). (default: 0 = disabled)")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
-          min_pass, min_observed, min_quality_evidence, fail_as_ref, no_warn):
+          min_pass, min_observed, min_quality_evidence, fail_as_ref,
+          exclude_no_coverage, no_warn):
     """Query allele frequencies.
 
     Exactly one of --locus, --region, or --from-file must be provided:
@@ -235,6 +244,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             ref=ref, alt=alt, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
     elif region is not None:
         chrom, start, end = _parse_region(region)
@@ -243,6 +253,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
     else:
         variants = _parse_variants_file(from_file)
@@ -251,6 +262,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
 
     _print_results(results, fmt)
@@ -319,9 +331,11 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries per WES tech (default: 0).")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only) (default: 0).")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
-             min_pass, min_observed, min_quality_evidence, fail_as_ref, no_warn):
+             min_pass, min_observed, min_quality_evidence, fail_as_ref,
+             exclude_no_coverage, no_warn):
     """Annotate a VCF with allele frequency INFO fields.
 
     The following INFO fields are added to each variant:
@@ -352,6 +366,7 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
         tech=_expand_tokens(tech), n_workers=threads,
         min_pass=min_pass, min_observed=min_observed,
         min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+        exclude_no_coverage=exclude_no_coverage,
     )
     click.echo(
         f"Annotated {stats['n_annotated']} variants "
@@ -379,9 +394,11 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries per WES tech (default: 0).")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only) (default: 0).")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
 def dump(db, output, chrom, start, end, phenotype, sex, tech,
          by_sex, by_tech, by_phenotype, all_groups, threads, all_variants, verbose,
-         min_pass, min_observed, min_quality_evidence, fail_as_ref):
+         min_pass, min_observed, min_quality_evidence, fail_as_ref,
+         exclude_no_coverage):
     """Export allele frequencies to CSV.
 
     By default only variants with AC > 0 are exported. Use --all-variants to
@@ -398,6 +415,10 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
     Supports disaggregation by sex (--by-sex), technology (--by-tech),
     phenotype (--by-phenotype), or all combinations (--all-groups); each
     group repeats the columns from AC onwards, suffixed with its label.
+
+    The coverage criteria are evaluated within each group, on its own carriers,
+    so with --exclude-no-coverage a technology kept in the whole population may
+    be dropped from a group, and the groups need not add up to the total.
     """
     _configure_logging(verbose)
 
@@ -428,6 +449,7 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
     except DumpColumnError as exc:
         raise click.UsageError(str(exc)) from exc

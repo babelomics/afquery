@@ -237,6 +237,127 @@ class QueryEngine:
             )
         return result_bm
 
+    def _techs_below(
+        self, evidence: BitMap, threshold: int, among: "BitMap | None" = None,
+    ) -> BitMap:
+        """All samples of the targeted techs with fewer than ``threshold`` samples
+        in ``evidence``, counting only samples of ``among`` when it is given.
+
+        Techs without a BED are never returned.
+        """
+        failing = BitMap()
+        if threshold <= 0:
+            return failing
+        if among is not None:
+            evidence = evidence & among
+        for tech_id in self._targeted_capture:
+            tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
+            if len(evidence & tech_bm) < threshold:
+                failing |= tech_bm
+        return failing
+
+    def _require_quality_data(self, min_quality_evidence: int) -> None:
+        if min_quality_evidence > 0 and not self._has_coverage_data:
+            raise ValueError(
+                "This database was not built with coverage quality data. "
+                "Re-create with --min-dp / --min-gq to use --min-quality-evidence."
+            )
+
+    def _min_covered(self) -> int:
+        """Build-time --min-covered threshold (0 when the database has none)."""
+        return self._coverage_filter.get("min_covered", 0) if self._has_coverage_data else 0
+
+    def _drop_uncovered_techs(
+        self,
+        eligible: BitMap,
+        stored: list[tuple],
+        min_pass: int,
+        min_observed: int,
+        min_quality_evidence: int,
+    ) -> BitMap:
+        """Eligible samples left at a position under ``exclude_no_coverage``.
+
+        A targeted tech that fails any active coverage criterion at the position
+        loses all its samples, carriers and failed calls included, as if its BED
+        did not cover the position. Dropping only its non-carriers would leave
+        carriers with no denominator.
+
+        ``stored`` holds the unpacked bitmaps of every allele stored at the
+        position (empty when there is none), so all its alleles share one
+        verdict. The query-time criteria count carriers among ``eligible``;
+        --min-covered counts them in the whole tech, as it does at build time.
+        The verdict is taken on the tech, not on its non-carriers, so it also
+        applies when every eligible sample of the tech is a carrier or failed.
+        """
+        self._require_quality_data(min_quality_evidence)
+        pass_bm = BitMap()
+        observed_bm = BitMap()
+        quality_pass_bm = BitMap()
+        for het_bm, hom_bm, fail_bm, _filtered_bm, qp_bm in stored:
+            pass_bm |= het_bm | hom_bm
+            observed_bm |= het_bm | hom_bm | fail_bm
+            if qp_bm is not None:
+                quality_pass_bm |= qp_bm
+        failing = (
+            self._techs_below(pass_bm, min_pass, among=eligible)
+            | self._techs_below(observed_bm, min_observed, among=eligible)
+            | self._techs_below(quality_pass_bm, min_quality_evidence, among=eligible)
+            | self._techs_below(quality_pass_bm, self._min_covered())
+        )
+        # At a single-allele position N_NO_COVERAGE follows the stored
+        # filtered_bitmap, so a tech listed there is dropped too.
+        if len(stored) == 1 and stored[0][3]:
+            for tech_id in self._targeted_capture:
+                tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
+                if stored[0][3] & tech_bm:
+                    failing |= tech_bm
+        return eligible - failing
+
+    def _drop_uncovered_techs_by_pos(
+        self,
+        eligible_by_pos: dict[int, BitMap],
+        positions: list[int],
+        unpacked_rows: list[tuple],
+        min_pass: int,
+        min_observed: int,
+        min_quality_evidence: int,
+    ) -> dict[int, BitMap]:
+        """Apply _drop_uncovered_techs to the eligible set of every position.
+
+        ``unpacked_rows`` must hold every allele stored at each position, given
+        by ``positions``; a position with no row has no coverage evidence.
+        """
+        stored: dict[int, list[tuple]] = {}
+        for pos, bitmaps in zip(positions, unpacked_rows):
+            stored.setdefault(pos, []).append(bitmaps)
+        return {
+            pos: self._drop_uncovered_techs(
+                eligible, stored.get(pos, []),
+                min_pass, min_observed, min_quality_evidence,
+            ) if eligible else eligible
+            for pos, eligible in eligible_by_pos.items()
+        }
+
+    def _warn_exclude_no_coverage(self, sf: SampleFilter) -> None:
+        """Warn once per call when exclude_no_coverage is set: it biases AF, or
+        does nothing because no coverage criterion is active."""
+        if not sf.exclude_no_coverage:
+            return
+        if (sf.min_pass > 0 or sf.min_observed > 0 or sf.min_quality_evidence > 0
+                or self._min_covered() > 0):
+            msg = (
+                "exclude_no_coverage biases AF upwards: whether a technology is kept at a "
+                "position depends on its carriers there, so the ones dropped are mostly "
+                "those with few or no carriers."
+            )
+        else:
+            msg = (
+                "exclude_no_coverage has no effect: no coverage criterion is active. Set "
+                "min_pass, min_observed or min_quality_evidence, or use a database built "
+                "with --min-covered."
+            )
+        warnings.warn(msg, AfqueryWarning, stacklevel=4)
+
     def _compute_no_coverage_bm(
         self,
         eligible: BitMap,
@@ -257,11 +378,7 @@ class QueryEngine:
         Results are unioned; carriers (het/hom/fail) are never included, nor are
         carriers of any other allele at the position when ``site`` is given.
         """
-        if min_quality_evidence > 0 and not self._has_coverage_data:
-            raise ValueError(
-                "This database was not built with coverage quality data. "
-                "Re-create with --min-dp / --min-gq to use --min-quality-evidence."
-            )
+        self._require_quality_data(min_quality_evidence)
         no_cov = BitMap()
         pass_carriers = het_bm | hom_bm
         all_carriers = het_bm | hom_bm | fail_bm
@@ -559,6 +676,7 @@ class QueryEngine:
             return []
 
         sample_bm = self._build_sample_bitmap(params.filter)
+        self._warn_exclude_no_coverage(params.filter)
         eligible = self._compute_eligible(chrom, pos, sample_bm)
 
         if not eligible:
@@ -581,6 +699,13 @@ class QueryEngine:
 
         sf = params.filter
         unpacked = [(row[0], row[1], self._unpack_bitmaps(row[2:])) for row in rows]
+        if sf.exclude_no_coverage:
+            eligible = self._drop_uncovered_techs(
+                eligible, [bitmaps for _ref, _alt, bitmaps in unpacked],
+                sf.min_pass, sf.min_observed, sf.min_quality_evidence,
+            )
+            if not eligible:
+                return []
         site = (self._site_evidence([bitmaps for _ref, _alt, bitmaps in unpacked])
                 if len(unpacked) > 1 else None)
         results = []
@@ -615,12 +740,14 @@ class QueryEngine:
 
         unique_variants = list(dict.fromkeys(variants))
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         return self._query_batch_inner(
             chrom, unique_variants, sample_bm,
             min_pass=sf.min_pass,
             min_observed=sf.min_observed,
             min_quality_evidence=sf.min_quality_evidence,
             fail_as_ref=sf.fail_as_ref,
+            exclude_no_coverage=sf.exclude_no_coverage,
         )
 
     def query_region_multi(
@@ -644,6 +771,7 @@ class QueryEngine:
         if not regions:
             return []
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         seen: set[tuple[str, int, str, str]] = set()
         results: list[QueryResult] = []
         for chrom, start, end in regions:
@@ -660,6 +788,7 @@ class QueryEngine:
                 min_observed=sf.min_observed,
                 min_quality_evidence=sf.min_quality_evidence,
                 fail_as_ref=sf.fail_as_ref,
+                exclude_no_coverage=sf.exclude_no_coverage,
             ):
                 key = (r.variant.chrom, r.variant.pos, r.variant.ref, r.variant.alt)
                 if key not in seen:
@@ -694,6 +823,7 @@ class QueryEngine:
             return []
         from collections import defaultdict
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         by_chrom: dict[str, list[tuple[int, tuple[int, str, str]]]] = defaultdict(list)
         for idx, (chrom, pos, ref, alt) in enumerate(variants):
             by_chrom[normalize_chrom(chrom)].append((idx, (pos, ref, alt)))
@@ -714,6 +844,7 @@ class QueryEngine:
                 min_observed=sf.min_observed,
                 min_quality_evidence=sf.min_quality_evidence,
                 fail_as_ref=sf.fail_as_ref,
+                exclude_no_coverage=sf.exclude_no_coverage,
             )
             result_map = {(r.variant.pos, r.variant.ref, r.variant.alt): r for r in results}
             seen_on_chrom: set[tuple[int, str, str]] = set()
@@ -734,6 +865,7 @@ class QueryEngine:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Run a region query with a pre-built sample bitmap.
 
@@ -765,11 +897,19 @@ class QueryEngine:
 
         rows = [row for row in rows if pos_data[row[0]]]
         unpacked = [self._unpack_bitmaps(row[3:]) for row in rows]
-        sites = self._site_evidence_by_pos([row[0] for row in rows], unpacked)
+        positions = [row[0] for row in rows]
+        sites = self._site_evidence_by_pos(positions, unpacked)
+        if exclude_no_coverage:
+            pos_data = self._drop_uncovered_techs_by_pos(
+                pos_data, positions, unpacked,
+                min_pass, min_observed, min_quality_evidence,
+            )
         results = []
         for row, bitmaps in zip(rows, unpacked):
             pos, ref, alt = row[0], row[1], row[2]
             eligible = pos_data[pos]
+            if not eligible:
+                continue
             stats = self._variant_stats(
                 chrom, pos, eligible, bitmaps, sites[pos],
                 min_pass, min_observed, min_quality_evidence, fail_as_ref,
@@ -787,6 +927,7 @@ class QueryEngine:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Run a batch query with a pre-built sample bitmap.
 
@@ -836,13 +977,21 @@ class QueryEngine:
         # Pooled before the request filter: an allele nobody asked for still
         # has carriers who must not be counted as hom-ref for the others.
         unpacked = [self._unpack_bitmaps(row[3:]) for row in rows]
-        sites = self._site_evidence_by_pos([row[0] for row in rows], unpacked)
+        positions = [row[0] for row in rows]
+        sites = self._site_evidence_by_pos(positions, unpacked)
+        if exclude_no_coverage:
+            pos_data = self._drop_uncovered_techs_by_pos(
+                pos_data, positions, unpacked,
+                min_pass, min_observed, min_quality_evidence,
+            )
         results = []
         for row, bitmaps in zip(rows, unpacked):
             pos, ref, alt = row[0], row[1], row[2]
             if (pos, ref, alt) not in requested_variants:
                 continue
             eligible = pos_data[pos]
+            if not eligible:
+                continue
             stats = self._variant_stats(
                 chrom, pos, eligible, bitmaps, sites[pos],
                 min_pass, min_observed, min_quality_evidence, fail_as_ref,
@@ -870,12 +1019,14 @@ class QueryEngine:
             return []
 
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         return self._query_region_inner(
             chrom, start, end, sample_bm,
             min_pass=sf.min_pass,
             min_observed=sf.min_observed,
             min_quality_evidence=sf.min_quality_evidence,
             fail_as_ref=sf.fail_as_ref,
+            exclude_no_coverage=sf.exclude_no_coverage,
         )
 
     def variant_info(self, params: QueryParams) -> list[SampleCarrier]:
@@ -886,6 +1037,10 @@ class QueryEngine:
         status. The genotype labels are the classes counted by query():
         ``het``, ``hom`` and ``hemi`` for N_HET, N_HOM_ALT and N_HEMI, ``alt``
         for N_FAIL and ``no_coverage`` for N_NO_COVERAGE.
+
+        ``exclude_no_coverage`` is ignored here: the carriers of a technology
+        that query() would drop are still listed with their genotype, next to
+        its non-carriers labelled ``no_coverage``.
 
         Args:
             params: Query parameters (chrom, pos, optional ref/alt, sample filter).

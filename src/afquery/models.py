@@ -17,6 +17,7 @@ class SampleFilter:
     min_observed: int = 0  # WES tech needs ≥K any-VCF entries (het|hom|hemi|fail) at position
     min_quality_evidence: int = 0  # WES tech needs ≥K quality_pass carriers (Phase 2 DB only)
     fail_as_ref: bool = False  # count samples with a failed call as hom-ref in AN
+    exclude_no_coverage: bool = False  # drop WES techs failing a coverage criterion, carriers included
 
     @staticmethod
     def parse(
@@ -27,6 +28,7 @@ class SampleFilter:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> "SampleFilter":
         """Parsea tokens con prefijo ^ (exclusión) estilo bcftools."""
         return SampleFilter(
@@ -39,6 +41,7 @@ class SampleFilter:
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
 
 

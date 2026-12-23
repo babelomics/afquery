@@ -145,6 +145,7 @@ def _build_groups(engine, base_sf, by_sex, by_tech, by_phenotype, all_groups):
             min_observed=base_sf.min_observed,
             min_quality_evidence=base_sf.min_quality_evidence,
             fail_as_ref=base_sf.fail_as_ref,
+            exclude_no_coverage=base_sf.exclude_no_coverage,
         )
         groups.append((label, sf))
 
@@ -234,12 +235,28 @@ def _dump_bucket_worker(
     base_bm = engine._build_sample_bitmap(base_sf)
     group_bms = [(label, engine._build_sample_bitmap(sf)) for label, sf in groups]
 
-    # Position-level caches (eligible/AN computed once per position per bitmap)
-    pos_cache: dict[int, tuple] = {}
-    group_pos_cache: dict[tuple, tuple] = {}
-
     unpacked = [engine._unpack_bitmaps(row[3:]) for row in rows]
     sites = engine._site_evidence_by_pos([row[0] for row in rows], unpacked)
+    stored: dict[int, list[tuple]] = {}
+    for row, bitmaps in zip(rows, unpacked):
+        stored.setdefault(row[0], []).append(bitmaps)
+
+    def eligible_at(pos, sample_bm, sf):
+        """Eligible samples of one population (the base or a group).
+
+        Under exclude_no_coverage each population is judged on its own carriers.
+        """
+        eligible = engine._compute_eligible(chrom, pos, sample_bm)
+        if eligible and sf.exclude_no_coverage:
+            eligible = engine._drop_uncovered_techs(
+                eligible, stored[pos],
+                sf.min_pass, sf.min_observed, sf.min_quality_evidence,
+            )
+        return eligible
+
+    # Position-level caches (eligible computed once per position per bitmap)
+    pos_cache: dict[int, tuple] = {}
+    group_pos_cache: dict[tuple, tuple] = {}
 
     result_rows = []
     for row, bitmaps in zip(rows, unpacked):
@@ -247,7 +264,7 @@ def _dump_bucket_worker(
 
         # Base eligible set; a position with no eligible sample is skipped
         if pos not in pos_cache:
-            pos_cache[pos] = engine._compute_eligible(chrom, pos, base_bm)
+            pos_cache[pos] = eligible_at(pos, base_bm, base_sf)
         eligible = pos_cache[pos]
 
         if not eligible:
@@ -270,7 +287,7 @@ def _dump_bucket_worker(
             g_sf = groups[g_idx][1]
             cache_key = (g_idx, pos)
             if cache_key not in group_pos_cache:
-                group_pos_cache[cache_key] = engine._compute_eligible(chrom, pos, g_bm)
+                group_pos_cache[cache_key] = eligible_at(pos, g_bm, g_sf)
             g_eligible = group_pos_cache[cache_key]
 
             g = engine._variant_stats(
@@ -300,6 +317,13 @@ def dump_database(
 ) -> dict:
     """Export variants to CSV.
 
+    The coverage criteria (min_pass, min_observed, min_quality_evidence) are
+    evaluated separately in the whole population and in each group, on the
+    carriers of its own eligible samples. With exclude_no_coverage, a technology
+    can therefore stay in the whole population and be dropped from the groups
+    its carriers are split into, and the groups do not add up to the total.
+    Only the build-time --min-covered gives the same verdict in all of them.
+
     Args:
         engine: QueryEngine instance
         output: file-like object or path string (None = stdout)
@@ -322,6 +346,8 @@ def dump_database(
 
     # Validate the header before any work, since a column collision is a usage error
     fieldnames = dump_columns([label for label, _ in groups])
+
+    engine._warn_exclude_no_coverage(base_sf)
 
     db_path = str(engine._db)
     variants_dir = engine._db / "variants"

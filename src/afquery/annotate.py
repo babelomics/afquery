@@ -87,6 +87,11 @@ def _compute_chunk_annotations(
     stored_by_pos: dict[int, list[tuple]] = {}
     for (pos, _ref, _alt), bitmaps in unpacked.items():
         stored_by_pos.setdefault(pos, []).append(bitmaps)
+    if sf.exclude_no_coverage:
+        pos_data = engine._drop_uncovered_techs_by_pos(
+            pos_data, [pos for pos, _ref, _alt in unpacked], list(unpacked.values()),
+            sf.min_pass, sf.min_observed, sf.min_quality_evidence,
+        )
     sites = {
         pos: engine._site_evidence(group) if len(group) > 1 else None
         for pos, group in stored_by_pos.items()
@@ -147,6 +152,12 @@ def annotate_vcf(
     import cyvcf2
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
+    engine._warn_exclude_no_coverage(sf)
+    excluded = (
+        "; technologies without enough coverage evidence at the position are left out"
+        if sf.exclude_no_coverage else ""
+    )
+
     # Phase 1: collect all variants per (chrom, bucket_id)
     work_order: list[tuple[str, int]] = []
     variant_buffers: dict[tuple[str, int], list] = {}
@@ -164,7 +175,7 @@ def annotate_vcf(
             "call at the position as hom-ref" if sf.fail_as_ref else
             "Allele number in eligible samples, excluding samples with a failed "
             "call at the position"
-        ),
+        ) + excluded,
     })
     vcf.add_info_to_header({
         "ID": "AFQUERY_AF", "Number": "A", "Type": "Float",
