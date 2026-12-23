@@ -168,7 +168,7 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 ## Carriers missing at records with `*`, `<*>` or `<NON_REF>`
 
-**Cause:** Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. `A` to `C,*`) was skipped entirely.
+**Cause:** Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. `A` to `C,*`) was skipped entirely. So was one with `SVTYPE` and any other ALT next to the SNV.
 
 **Fix:** Rebuild the database with 0.9.0 or later, or [normalize](getting-started/preprocessing.md) the VCFs first.
 

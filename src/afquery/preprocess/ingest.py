@@ -106,13 +106,14 @@ def _usable_alts(variant) -> list[tuple[int, str]]:
 
     Placeholder alleles name no variant and are skipped. cyvcf2 types a record as a
     whole, and one of them next to an SNV (A>C,*) makes it neither SNP nor indel, so
-    there each ALT is judged on its own.
+    there each ALT is judged on its own. The same goes for records with SVTYPE, which
+    cyvcf2 never types as indels: their SNVs are kept, and the rest are skipped.
     """
     alts = [(i, alt) for i, alt in enumerate(variant.ALT, 1) if alt not in _PLACEHOLDER_ALTS]
     if variant.is_snp or variant.is_indel:
         return alts
     if variant.is_sv:
-        return []
+        return [(i, alt) for i, alt in alts if len(variant.REF) == 1 and alt in ("A", "C", "G", "T")]
     return [(i, alt) for i, alt in alts if set(alt) <= set("ACGT")]
 
 

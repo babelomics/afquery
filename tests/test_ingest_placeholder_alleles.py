@@ -3,10 +3,12 @@
 Expected values are worked out by hand from the genotypes.
 """
 
+import pyarrow.parquet as pq
 import pytest
 
 from afquery import Database
 from afquery.preprocess import run_preprocess
+from afquery.preprocess.ingest import ingest_sample
 
 HEADER = (
     "##fileformat=VCFv4.2\n"
@@ -62,6 +64,31 @@ def test_other_alleles_are_kept(tmp_path, placeholder, ref, alts, gt, filt, expe
     assert _query(tmp_path, (ref, alts.format(placeholder), gt, filt, ".")) == expected
 
 
-def test_structural_variant_records_are_still_skipped(tmp_path):
+def test_svtype_records_keep_their_snvs(tmp_path):
     counts = _query(tmp_path, ("A", "C,<DEL>", "0/1", "PASS", "SVTYPE=DEL"))
-    assert counts == {("A", "C"): (1, 4, 0)}
+    assert counts == {("A", "C"): (2, 4, 0)}
+
+
+# What SVTYPE changes is whether indels are read, never the SNVs of the record
+@pytest.mark.parametrize("ref, alts, gt, filt, expected", [
+    ("A", "C", "0/1", "PASS", [("C", 1, True)]),
+    ("A", "C,*", "0/1", "PASS", [("C", 1, True)]),
+    ("A", "*,C", "1/2", "PASS", [("C", 1, True)]),
+    ("A", "C,<NON_REF>", "1/1", "PASS", [("C", 2, True)]),
+    ("A", "C,<DEL>", "0/1", "PASS", [("C", 1, True)]),
+    ("A", "C,*", "0/1", "LowQual", [("C", 1, False)]),
+    # The symbolic allele is not stored
+    ("A", "C,<DEL>", "0/2", "PASS", []),
+    ("A", "<DEL>", "0/1", "PASS", []),
+    # Indels are skipped with or without a placeholder
+    ("AT", "A", "0/1", "PASS", []),
+    ("AT", "A,*", "0/1", "PASS", []),
+    ("A", "C,AT", "1/2", "PASS", [("C", 1, True)]),
+])
+def test_svtype_alleles_read(tmp_path, ref, alts, gt, filt, expected):
+    vcf = tmp_path / "s.vcf"
+    vcf.write_text(HEADER.format("S")
+                   + f"chr1\t1000\t.\t{ref}\t{alts}\t50\t{filt}\tSVTYPE=DEL\tGT\t{gt}\n")
+    out, _, _ = ingest_sample(0, str(vcf), str(tmp_path), "female", "GRCh38")
+    rows = pq.read_table(out).to_pylist()
+    assert [(r["alt"], r["gt_ac"], r["filter_pass"]) for r in rows] == expected
