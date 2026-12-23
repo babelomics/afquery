@@ -1,6 +1,8 @@
 import bisect
 import itertools
+import os
 import pickle
+import sqlite3
 import warnings
 import pyranges as pr
 import pandas as pd
@@ -70,23 +72,28 @@ class CaptureIndex:
                 return cls()
         return cls(pyranges_obj=ranges)
 
-    def covers(self, chrom: str, pos: int) -> bool:
+    def covers(self, chrom: str, pos: int, padding_bp: int = 0) -> bool:
         """Return True if 1-based pos is within any region for this chrom.
 
         BED is 0-based half-open: [Start, End) → 1-based: Start < pos <= End
+
+        ``padding_bp`` extends every region by that many bases on each side, clipped
+        at the start of the chromosome: Start < pos + padding and End >= pos - padding.
         """
         if self._always_covered:
             return True
         entry = self._index.get(chrom)
-        if entry is None:
+        # Padding must not reach below position 1
+        if entry is None or pos < 1:
             return False
         starts, _ends, max_ends = entry
         # Find rightmost interval whose Start < pos (0-based start, so Start < pos_1based)
-        # bisect_left gives insertion point for pos in starts; all starts[:idx] < pos
-        idx = bisect.bisect_left(starts, pos) - 1
+        # bisect_left gives insertion point for pos in starts; all starts[:idx] < pos.
+        # Padding shifts every Start equally, so shifting pos instead gives the same prefix.
+        idx = bisect.bisect_left(starts, pos + padding_bp) - 1
         # Intervals may overlap, so any of starts[:idx+1] could reach pos. max_ends[idx]
         # is the largest End among them, so it alone decides — no backwards scan needed.
-        return idx >= 0 and max_ends[idx] >= pos
+        return idx >= 0 and max_ends[idx] >= pos - padding_bp
 
     @property
     def is_always_covered(self) -> bool:
@@ -107,6 +114,32 @@ class CaptureIndex:
         The WGS sentinel is not empty — it covers everything without an index.
         """
         return not self._always_covered and not self._index
+
+    def _merged(self) -> dict[str, list[tuple[int, int]]]:
+        """Disjoint intervals per chrom, touching ones joined.
+
+        An isolated empty interval is kept: it covers nothing by itself, but it does
+        once padded.
+        """
+        merged: dict[str, list[tuple[int, int]]] = {}
+        for chrom, (starts, ends, _max_ends) in self._index.items():
+            out: list[tuple[int, int]] = []
+            for start, end in zip(starts, ends):
+                if out and start <= out[-1][1]:
+                    out[-1] = (out[-1][0], max(out[-1][1], end))
+                else:
+                    out.append((start, end))
+            merged[chrom] = out
+        return merged
+
+    def same_regions(self, other: "CaptureIndex") -> bool:
+        """True if both indices cover the same positions whatever the padding.
+
+        Row order, duplicates and how a region is split into intervals do not matter.
+        """
+        if self._always_covered or other._always_covered:
+            return self._always_covered == other._always_covered
+        return self._merged() == other._merged()
 
     def __getstate__(self) -> dict:
         """Pickle without _pr — nothing outside this class reads the PyRanges object.
@@ -167,10 +200,42 @@ class CaptureIndex:
         with open(path, "wb") as f:
             pickle.dump(self, f)
 
+    def save_for_padded_samples(self, path: str) -> None:
+        """Atomically save this index so that only releases with sample padding load it."""
+        marked = SamplePaddedCaptureIndex()
+        marked.__dict__.update(self.__dict__)
+        tmp_path = f"{path}.tmp"
+        marked.save(tmp_path)
+        os.replace(tmp_path, path)
+
     @classmethod
     def load(cls, path: str) -> "CaptureIndex":
         with open(path, "rb") as f:
             return pickle.load(f)
+
+
+class SamplePaddedCaptureIndex(CaptureIndex):
+    """Index of a technology with padded samples; behaves exactly like its base class.
+
+    Only the name matters. Releases that predate sample padding would ignore it and
+    report a wrong AN without notice. They cannot resolve this class when unpickling,
+    so opening such a database with them fails instead.
+    """
+
+
+def has_sample_padding(con: sqlite3.Connection) -> bool:
+    """True if the samples table has the padding_bp column.
+
+    It is created with the first padded sample, so most databases lack it.
+    """
+    return any(r[1] == "padding_bp" for r in con.execute("PRAGMA table_info(samples)"))
+
+
+def load_sample_padding(con: sqlite3.Connection) -> dict[int, int]:
+    """Padding by sample_id, for the samples whose padding is not 0."""
+    if not has_sample_padding(con):
+        return {}
+    return dict(con.execute("SELECT sample_id, padding_bp FROM samples WHERE padding_bp > 0"))
 
 
 def describe_capture_problem(index: CaptureIndex, tech_name: str) -> "str | None":
