@@ -2,6 +2,7 @@ import glob as glob_module
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -830,17 +831,24 @@ def add_samples(
 
         vcf_paths = [ps.vcf_path for ps in samples_raw]
 
-        # 9. Ingest VCFs into fresh tmp_dir
-        auto_tmp = tmp_dir is None
-        if auto_tmp:
-            tmp_dir = tempfile.mkdtemp(prefix="afquery_update_")
+        # 9. Ingest VCFs into a fresh directory, also inside a given tmp_dir: every
+        # sample file in it is merged, so those of another run must not be there
+        try:
+            if tmp_dir is not None:
+                os.makedirs(tmp_dir, exist_ok=True)
+            work_dir = tempfile.mkdtemp(prefix="afquery_update_", dir=tmp_dir)
+        except OSError as exc:
+            raise UpdateError(
+                f"Cannot use {tmp_dir or tempfile.gettempdir()} for temporary files: "
+                f"{exc.strerror}"
+            ) from exc
 
         try:
-            ingest_all(new_samples, vcf_paths, tmp_dir, db_genome_build,
+            ingest_all(new_samples, vcf_paths, work_dir, db_genome_build,
                        n_workers=effective_threads)
 
             # 10. Collect chroms from new temp files
-            chroms = get_chroms_in_temp_files(tmp_dir)
+            chroms = get_chroms_in_temp_files(work_dir)
 
             # Phase 2: build WES tech bitmaps from CURRENT DB state (existing + new samples)
             # so that filtered_bitmap recomputation uses the merged cohort.
@@ -882,7 +890,7 @@ def add_samples(
             layout = storage.detect_layout(variants_dir)
             for chrom in chroms:
                 n, u = _merge_chromosome_parquet(
-                    chrom, db_dir, tmp_dir, staged, starting_id,
+                    chrom, db_dir, work_dir, staged, starting_id,
                     coverage_filter=coverage_filter,
                     wes_tech_bitmaps=wes_tech_bitmaps or None,
                     layout=layout,
@@ -891,9 +899,7 @@ def add_samples(
                 total_updated += u
                 logger.debug("  [add-samples] Merged %s: %d new, %d updated", chrom, n, u)
         finally:
-            if auto_tmp:
-                import shutil
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
 
         # 12. Insert new samples and Phenotype pairs into SQLite
         ingested_at = datetime.now(timezone.utc).isoformat()

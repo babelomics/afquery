@@ -201,7 +201,7 @@ At least one of `--remove-samples`, `--add-samples`, `--compact`, `--recover`, `
 | `--update-samples-file` | PATH | None | TSV file for batch metadata update. Header: `sample_name`, `field`, `new_value`. Mutually exclusive with `--update-sample`. |
 | `--operator-note` | TEXT | None | Free-text note appended to each changelog entry for this metadata update. |
 | `--threads` | INTEGER | all CPUs | Number of worker threads for parallel processing |
-| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files |
+| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files. Created if it does not exist. |
 | `--bed-dir` | TEXT | None | Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning. |
 | `--db-version` | TEXT | auto-increment | New version label after update |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |

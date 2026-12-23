@@ -289,3 +289,34 @@ def test_databases_keep_their_format(work, db):
         "SELECT name FROM sqlite_master WHERE type = 'table'")} == {
         "samples", "technologies", "sample_phenotype", "precomputed_bitmaps", "changelog",
         "sqlite_sequence"}
+
+
+def test_tmp_dir_is_created(work, db, tmp_path):
+    tmp_dir = tmp_path / "not" / "there"
+    _add(work, db, tmp_dir=str(tmp_dir))
+    assert Database(db).info()["sample_count"] == 6
+    assert list(tmp_dir.iterdir()) == []
+
+
+def test_tmp_dir_that_cannot_be_used(work, db, tmp_path):
+    (tmp_path / "file").write_text("")
+    before = _contents(db)
+    with pytest.raises(UpdateError, match="Cannot use .*file for temporary files"):
+        _add(work, db, tmp_dir=str(tmp_path / "file"))
+    assert _contents(db) == before
+
+
+def test_tmp_dir_with_files_of_another_update(work, db, tmp_path):
+    """They used to be merged too, under sample_ids that nobody had yet."""
+    other = tmp_path / "other"
+    shutil.copytree(db, other)
+    tmp_dir = tmp_path / "tmp"
+    tmp_dir.mkdir()
+    from afquery.preprocess.ingest import _ingest_worker
+    for sample_id in (4, 5):    # as left by an update of two samples that failed
+        _ingest_worker((sample_id, str(work / "c.vcf"), str(tmp_dir), "female", "GRCh38"))
+    _add(work, db, "next.tsv", tmp_dir=str(tmp_dir))
+    _add(work, str(other), "next.tsv")
+    for chrom in ("chr1", "chr2"):
+        assert Database(db).query_region(chrom, 1, 3_000_000) == Database(
+            str(other)).query_region(chrom, 1, 3_000_000)
