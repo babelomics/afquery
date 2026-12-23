@@ -162,6 +162,28 @@ def test_manifest_rejects_misnamed_or_repeated_column(work, header):
         _paddings(work, [("a", "kit")], ["10"], header=header)
 
 
+def test_manifest_with_byte_order_mark(work):
+    path = Path(work.manifest([("a", "kit")], ["10"]))
+    header, row = (line.split("\t") for line in path.read_text().splitlines())
+    # Last column first: the mark would hide the name of an optional column
+    lines = ["\t".join([cells[-1], *cells[:-1]]) for cells in (header, row)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    samples, _ = parse_manifest(str(path), str(work.beds))
+    assert samples[0].padding_bp == 10
+
+
+@pytest.mark.parametrize("header", ["padding", "Padding (bp)", "pad_bp", "padding-bp"])
+def test_manifest_warns_about_a_similar_column(work, header):
+    with pytest.warns(AfqueryWarning, match="is not recognised and is ignored.*'padding_bp'"):
+        assert _paddings(work, [("a", "kit")], ["10"], header=header) == [0]
+
+
+def test_manifest_does_not_warn_about_other_columns(work):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _paddings(work, [("a", "kit")], ["x"], header="batch") == [0]
+
+
 # ---------------------------------------------------------------------------
 # CaptureIndex.covers with padding
 # ---------------------------------------------------------------------------

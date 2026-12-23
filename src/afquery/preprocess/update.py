@@ -508,7 +508,7 @@ def parse_updates_tsv(path: str) -> list[dict]:
         UpdateError: If required columns are missing.
     """
     updates: list[dict] = []
-    with open(path) as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         header: list[str] | None = None
         for raw_line in fh:
             line = raw_line.rstrip("\n")
