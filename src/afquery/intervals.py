@@ -11,7 +11,7 @@ population structure and inbreeding (the two alleles of a homozygote) break that
 assumption, and the true uncertainty is then larger than the bounds suggest.
 
 Both are written in pure Python so that no numerical library is needed at run
-time. The quantiles are found by Newton iteration on ``log(tail probability)``
+time. The quantiles are found by Halley iteration on ``log(tail probability)``
 against ``log(p)``. Binomial and Poisson point probabilities are evaluated with
 Loader's saddle-point expansion, which stays accurate for large counts where
 differences of ``lgamma`` values would lose digits.
@@ -29,10 +29,10 @@ __all__ = ["clopper_pearson", "faf95", "frequency_bounds"]
 _CACHE_SIZE = 1 << 17
 _EPS = 1e-16
 _TINY = 1e-300
-# Newton converges quadratically: after a relative step this small the
-# remaining error is at the level of floating-point noise.
-_STEP_TOL = 1e-10
-_MAX_NEWTON = 200
+# Halley converges cubically: after a relative step h the remaining relative
+# error is of order slope**2 * h**3. Below this value it is floating-point noise.
+_ERROR_TOL = 1e-14
+_MAX_STEPS = 200
 # Up to this AC the binomial CDF is summed term by term.
 _MAX_SUMMED_AC = 30
 
@@ -142,14 +142,14 @@ def _clopper_pearson(ac: int, an: int, level: float) -> tuple[float, float]:
         low = 0.0
     else:
         low = _solve(
-            lambda p: _upper_tail(ac, an, p), tail, _wilson(ac, an, -z), 1.0
+            lambda p: _upper_tail(ac, an, p), tail, _wilson(ac - 0.5, an, -z), 1.0
         )
 
     if ac == 0:
         high = -expm1(log(tail) / an)
     else:
         high = _solve(
-            lambda p: _lower_tail(ac, an, p), tail, _wilson(ac, an, z), 1.0
+            lambda p: _lower_tail(ac, an, p), tail, _wilson(ac + 0.5, an, z), 1.0
         )
 
     return low, high
@@ -162,7 +162,7 @@ def _poisson_mean_bound(ac: int) -> float:
     z = NormalDist().inv_cdf(0.05)
     start = ac * (1.0 - 1.0 / (9.0 * ac) + z / (3.0 * sqrt(ac))) ** 3
 
-    def tail(mean: float) -> tuple[float, float]:
+    def tail(mean: float) -> tuple[float, float, float]:
         # P(X >= ac) = P(X = ac) * series
         term = series = 1.0
         k = ac
@@ -170,7 +170,7 @@ def _poisson_mean_bound(ac: int) -> float:
             k += 1
             term *= mean / k
             series += term
-        return _poisson_pmf(ac, mean) * series, ac / series
+        return _poisson_pmf(ac, mean) * series, ac / series, ac - mean
 
     # The bound lies below ac, the Poisson mean at which the tail exceeds 0.5.
     return _solve(tail, 0.05, start, float(ac))
@@ -179,15 +179,16 @@ def _poisson_mean_bound(ac: int) -> float:
 def _solve(tail, target: float, start: float, upper: float) -> float:
     """Find ``x`` in ``(0, upper)`` where a monotone tail equals ``target``.
 
-    ``tail(x)`` returns the probability and its logarithmic derivative
-    ``d log(prob) / d log(x)``. The sign of the derivative gives the direction
-    of monotonicity. Newton steps that leave the current bracket are replaced
-    by bisection.
+    ``tail(x)`` returns the probability, its logarithmic derivative
+    ``slope = d log(prob) / d log(x)`` and ``bend = d log|d prob / d log(x)| /
+    d log(x)``, which gives the second derivative of ``log(prob)`` as
+    ``slope * (bend - slope)``. The sign of the slope gives the direction of
+    monotonicity. Steps that leave the current bracket are replaced by bisection.
     """
     low, high = 0.0, upper
     x = start if low < start < high else upper / 2.0
-    for _ in range(_MAX_NEWTON):
-        prob, slope = tail(x)
+    for _ in range(_MAX_STEPS):
+        prob, slope, bend = tail(x)
         if prob > 0.0:
             gap = log(prob / target)
             if gap == 0.0:
@@ -197,8 +198,12 @@ def _solve(tail, target: float, start: float, upper: float) -> float:
             else:
                 low = x
             step = -gap / slope
-            if abs(step) < _STEP_TOL:
-                return x + x * expm1(step)
+            # Halley's correction of the Newton step, used only near the root
+            correction = 1.0 + step * (bend - slope) / 2.0
+            if 0.5 < correction < 2.0:
+                step /= correction
+                if slope * slope * abs(step) ** 3 < _ERROR_TOL:
+                    return x + x * expm1(step)
             new = x * exp(min(step, 50.0))
         else:
             # Underflow: x is far out in the tail of the distribution.
@@ -215,20 +220,21 @@ def _solve(tail, target: float, start: float, upper: float) -> float:
     raise ArithmeticError("quantile iteration did not converge")
 
 
-def _upper_tail(k: int, n: int, p: float) -> tuple[float, float]:
-    """``P(X >= k)`` for ``X ~ Binomial(n, p)``, ``0 < k < n``, and its slope.
+def _upper_tail(k: int, n: int, p: float) -> tuple[float, float, float]:
+    """``P(X >= k)`` for ``X ~ Binomial(n, p)``, ``0 < k < n``, slope and bend.
 
     Uses ``P(X >= k) = I_p(k, n - k + 1)``.
     """
     a, b = k, n - k + 1
     frac = _beta_fraction(a, b, p)
     prob = _binom_pmf(a, n + 1, p, 1.0 - p) * (b / (n + 1)) * frac
-    return prob, a / ((1.0 - p) * frac)
+    return prob, a / ((1.0 - p) * frac), k - (n - k) * p / (1.0 - p)
 
 
-def _lower_tail(k: int, n: int, p: float) -> tuple[float, float]:
-    """``P(X <= k)`` for ``X ~ Binomial(n, p)``, ``0 < k < n``, and its slope."""
+def _lower_tail(k: int, n: int, p: float) -> tuple[float, float, float]:
+    """``P(X <= k)`` for ``X ~ Binomial(n, p)``, ``0 < k < n``, slope and bend."""
     q = 1.0 - p
+    bend = k + 1 - (n - k - 1) * p / q
     if k <= _MAX_SUMMED_AC:
         # Summing avoids evaluating 1 - p when p is tiny.
         term = total = exp(n * log1p(-p))
@@ -236,12 +242,12 @@ def _lower_tail(k: int, n: int, p: float) -> tuple[float, float]:
             term *= (n - j) / (j + 1) * (p / q)
             total += term
         if total <= 0.0:
-            return 0.0, -1.0
-        return total, -p * (n - k) * term / (q * total)
+            return 0.0, -1.0, bend
+        return total, -p * (n - k) * term / (q * total), bend
     # P(X <= k) = I_q(n - k, k + 1)
     frac = _beta_fraction(n - k, k + 1, q)
     prob = _binom_pmf(k, n, p, q) * p * frac
-    return prob, -(n - k) / (q * frac)
+    return prob, -(n - k) / (q * frac), bend
 
 
 def _beta_fraction(a: int, b: int, x: float) -> float:
@@ -249,36 +255,34 @@ def _beta_fraction(a: int, b: int, x: float) -> float:
 
     ``I_x(a, b) = x**a * (1 - x)**b / (a * B(a, b)) * fraction``
     """
-    ab, ap, am = a + b, a + 1, a - 1
+    a, b = float(a), float(b)
+    ab = a + b
     c = 1.0
-    d = 1.0 - ab * x / ap
-    if abs(d) < _TINY:
-        d = _TINY
-    d = 1.0 / d
+    d = 1.0 / ((1.0 - ab * x / (a + 1.0)) or _TINY)
     result = d
-    for m in range(1, 1_000_000):
-        m2 = 2 * m
-        # Even step, then odd step.
-        for coef in (
-            m * (b - m) * x / ((am + m2) * (a + m2)),
-            -(a + m) * (ab + m) * x / ((a + m2) * (ap + m2)),
-        ):
-            d = 1.0 + coef * d
-            if abs(d) < _TINY:
-                d = _TINY
-            c = 1.0 + coef / c
-            if abs(c) < _TINY:
-                c = _TINY
-            d = 1.0 / d
-            delta = d * c
-            result *= delta
-        if abs(delta - 1.0) < 3e-16:
+    m = 0.0
+    a2m = a  # a + 2 * m
+    while m < 1e6:
+        m += 1.0
+        a2m += 2.0
+        # Even step, then odd step. A zero denominator is replaced by _TINY.
+        coef = m * (b - m) * x / ((a2m - 1.0) * a2m)
+        d = 1.0 / ((1.0 + coef * d) or _TINY)
+        c = (1.0 + coef / c) or _TINY
+        result *= d * c
+        coef = -(a + m) * (ab + m) * x / (a2m * (a2m + 1.0))
+        d = 1.0 / ((1.0 + coef * d) or _TINY)
+        c = (1.0 + coef / c) or _TINY
+        delta = d * c
+        result *= delta
+        if -3e-16 < delta - 1.0 < 3e-16:
             return result
     raise ArithmeticError("incomplete beta fraction did not converge")
 
 
-def _wilson(k: int, n: int, z: float) -> float:
-    """Wilson score bound, the starting point of the iteration."""
+def _wilson(k: float, n: int, z: float) -> float:
+    """Wilson score bound. Moving ``k`` half a count outwards brings it closer
+    to the exact bound, so it is used as the starting point of the iteration."""
     p = k / n
     z2 = z * z
     half = z * sqrt(p * (1.0 - p) / n + z2 / (4.0 * n * n))
