@@ -75,6 +75,17 @@ def test_old_values_are_removed_whatever_they_hold(db, tmp_path):
     assert v.genotypes == [[0, 1, False]]
 
 
+@pytest.mark.parametrize("ext", ["vcf", "bcf"])
+def test_old_values_without_header_are_removed(db, tmp_path, ext):
+    """Nobody is on chrY, so only AN is written there and nothing replaces the old AC."""
+    src = _write(tmp_path / "in.vcf", "AFQUERY_AC=99;DP=7;AFQUERY_AF=0.5;AFQUERY_N_FAIL=99")
+    out = str(tmp_path / f"out.{ext}")
+    db.annotate_vcf(src, out, n_workers=1)
+    a, _, y = cyvcf2.VCF(out)
+    assert dict(y.INFO) == {"DP": 7, "AFQUERY_AN": 0}
+    assert (a.INFO["DP"], a.INFO["AFQUERY_AN"], a.INFO["AFQUERY_N_FAIL"]) == (7, 6, 1)
+
+
 # ---------------------------------------------------------------------------
 # BCF
 # ---------------------------------------------------------------------------

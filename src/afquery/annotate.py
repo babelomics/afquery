@@ -416,11 +416,9 @@ def annotate_vcf(
         for variant in variant_buffers[(chrom, bucket)]:
             pos = variant.POS
             stats["n_variants"] += 1
-            for name in stale:
-                try:
-                    del variant.INFO[name]
-                except KeyError:
-                    pass
+            # By name and not from ``stale``: the header may not declare them all
+            for name in [k for k, _ in variant.INFO if k.startswith("AFQUERY_")]:
+                del variant.INFO[name]
 
             # AN, N_FAIL and AC_REF are per position, so every alt's entry holds the
             # same values. AN is 0 with N_FAIL 0 only when no sample is eligible.
