@@ -89,7 +89,7 @@ afquery annotate [OPTIONS]
 |--------|------|---------|-------------|
 | `--db` | TEXT | **required** | Path to database directory |
 | `--input` | TEXT | **required** | Input VCF file (plain or `.gz`) |
-| `--output` | TEXT | **required** | Output annotated VCF file. Compressed if it ends in `.vcf.gz`, BCF if in `.bcf` |
+| `--output` | TEXT | **required** | Output annotated VCF file, other than the input. Compressed if it ends in `.vcf.gz`, BCF if in `.bcf` |
 | `--phenotype` | TEXT | None | Phenotype filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |
 | `--sex` | `male`\|`female`\|`both` | `both` | Restrict to specified sex |
 | `--tech` | TEXT | None | Technology filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |

@@ -353,7 +353,7 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @cli.command()
 @click.option("--db",      required=True, help="Path to database directory.")
 @click.option("--input",   "input_vcf",  required=True, help="Input VCF file (plain or .gz).")
-@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file. Compressed if it ends in .vcf.gz, BCF if in .bcf.")
+@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file, other than the input. Compressed if it ends in .vcf.gz, BCF if in .bcf.")
 @click.option("--phenotype",   multiple=True, help="Phenotype code to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")
 @click.option("--sex",     default="both", type=click.Choice(["male", "female", "both"]), help="Restrict to specified sex. Options: male, female, both. (default: both)")
 @click.option("--tech", multiple=True, help="Technology filter to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")
@@ -401,15 +401,20 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
         from .models import AfqueryWarning
         warnings.filterwarnings("ignore", category=AfqueryWarning)
     _configure_logging(verbose)
+    import shutil
+
     database = Database(db)
-    stats = database.annotate_vcf(
-        input_vcf, output_vcf,
-        phenotype=_expand_tokens(phenotype), sex=sex,
-        tech=_expand_tokens(tech), n_workers=threads,
-        min_pass=min_pass, min_observed=min_observed,
-        min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-        exclude_no_coverage=exclude_no_coverage, ci=ci,
-    )
+    try:
+        stats = database.annotate_vcf(
+            input_vcf, output_vcf,
+            phenotype=_expand_tokens(phenotype), sex=sex,
+            tech=_expand_tokens(tech), n_workers=threads,
+            min_pass=min_pass, min_observed=min_observed,
+            min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
+        )
+    except shutil.SameFileError as exc:
+        raise click.UsageError(str(exc)) from exc
     click.echo(
         f"Annotated {stats['n_annotated']} variants "
         f"({stats['n_uncovered']} uncovered, {stats['n_variants']} total)."

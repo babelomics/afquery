@@ -277,7 +277,7 @@ db.annotate_vcf(
 ) -> dict
 ```
 
-Annotate a VCF file with allele frequency INFO fields.
+Annotate a VCF file with allele frequency INFO fields. The output must be another file: if it is the input, also through a link, `shutil.SameFileError` is raised and the input is left as it was.
 
 **Returns:** Stats dict:
 ```python

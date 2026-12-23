@@ -1,5 +1,7 @@
 import logging
 import os
+import shutil
+import stat
 import warnings
 from pyroaring import BitMap
 
@@ -146,6 +148,22 @@ def _compute_chunk_annotations(
     return result, bounds
 
 
+def _check_output_is_not_input(input_vcf: str, output_vcf: str) -> None:
+    """Raise if both paths are the same regular file, whatever way they name it.
+
+    Opening the output empties it, so this must run before anything is opened.
+    """
+    try:
+        source, target = os.stat(input_vcf), os.stat(output_vcf)
+    except OSError:
+        return  # one of them does not exist, or is not a path: nothing to overwrite
+    if stat.S_ISREG(source.st_mode) and os.path.samestat(source, target):
+        raise shutil.SameFileError(
+            f"Input and output are the same file: {input_vcf} and {output_vcf}. "
+            "Annotating would destroy the input. Write to another file."
+        )
+
+
 def annotate_vcf(
     engine,
     input_vcf: str,
@@ -172,7 +190,13 @@ def annotate_vcf(
     that everything in the output comes from this call.
 
     Returns a summary dict: {"n_variants": int, "n_annotated": int, "n_uncovered": int}.
+
+    Raises:
+        shutil.SameFileError: if the output is the input file, also through a link.
+            Nothing has been opened by then, so the input is intact.
     """
+    _check_output_is_not_input(input_vcf, output_vcf)
+
     import cyvcf2
     from concurrent.futures import ProcessPoolExecutor, as_completed
 
