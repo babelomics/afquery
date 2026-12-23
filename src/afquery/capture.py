@@ -2,10 +2,13 @@ import bisect
 import itertools
 import pickle
 import warnings
-import pyranges as pr
-import pandas as pd
+from typing import TYPE_CHECKING
+
 from .constants import ALL_CHROMS, normalize_chrom
 from .models import Technology
+
+if TYPE_CHECKING:
+    import pyranges as pr
 
 
 class CaptureIndex:
@@ -57,6 +60,10 @@ class CaptureIndex:
 
     @classmethod
     def from_bed(cls, bed_path: str) -> "CaptureIndex":
+        # Slow to import and only needed to read a BED, never to query a database
+        import pandas as pd
+        import pyranges as pr
+
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", category=pd.errors.DtypeWarning)
             try:
