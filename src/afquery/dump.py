@@ -5,8 +5,6 @@ import os
 import sys
 from pathlib import Path
 
-import duckdb
-
 from . import storage
 from .bitmaps import deserialize
 from .constants import normalize_chrom, ALL_CHROMS
@@ -172,7 +170,7 @@ def _discover_flat_buckets(flat_path, pos_start, pos_end):
         f" {where_clause}"
         f" ORDER BY 1"
     )
-    con = duckdb.connect()
+    con = storage.connect()
     rows = con.execute(sql, params).fetchall()
     con.close()
     return [int(r[0]) for r in rows]
@@ -225,7 +223,7 @@ def _dump_bucket_worker(
         f" {where_clause}"
     )
 
-    con = duckdb.connect()
+    con = storage.connect()
     rows = con.execute(sql, params).fetchall()
     con.close()
 

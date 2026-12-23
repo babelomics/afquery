@@ -1,7 +1,6 @@
 import logging
 import os
 import warnings
-import duckdb
 from pyroaring import BitMap
 
 from . import storage
@@ -65,7 +64,7 @@ def _compute_chunk_annotations(
     if storage.chrom_layout(_db / "variants", chrom) == storage.PARTITIONED:
         parquet_file = storage.bucket_path(_db / "variants", chrom, bucket_id)
         if valid_positions and parquet_file.exists():
-            con = duckdb.connect()
+            con = storage.connect()
             placeholders = ", ".join("?" * len(valid_positions))
             rows = con.execute(
                 f"SELECT {cols}"
@@ -79,7 +78,7 @@ def _compute_chunk_annotations(
     else:
         parquet_file = storage.flat_path(_db / "variants", chrom)
         if valid_positions and parquet_file.exists():
-            con = duckdb.connect()
+            con = storage.connect()
             rows = con.execute(
                 f"SELECT {cols}"
                 f" FROM read_parquet('{parquet_file}') WHERE pos BETWEEN ? AND ?",

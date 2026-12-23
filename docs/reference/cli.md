@@ -30,7 +30,7 @@ afquery create-db [OPTIONS]
 | `--manifest` | TEXT | **required** | Path to TSV manifest file. It may have a [`padding_bp`](../guides/manifest-format.md#padding-capture-regions) column. |
 | `--output-dir` | TEXT | **required** | Path to output database directory |
 | `--genome-build` | `GRCh37`\|`GRCh38` | **required** | Reference genome build |
-| `--threads` | INTEGER | all CPUs | Worker threads for the ingest phase (VCF parsing) |
+| `--threads` | INTEGER | all CPUs | Parallel processes for the ingest phase (VCF parsing), and DuckDB threads to merge the samples. Also the upper limit of `--build-threads` |
 | `--build-threads` | INTEGER | min(cpu_count, n_buckets) | Max parallel workers for the build phase (DuckDB) |
 | `--build-memory` | TEXT | `2GB` | DuckDB memory limit per build worker |
 | `--tmp-dir` | TEXT | `{output_dir}/.tmp_preprocess` | Temporary directory for intermediate files |
@@ -93,7 +93,7 @@ afquery annotate [OPTIONS]
 | `--phenotype` | TEXT | None | Phenotype filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |
 | `--sex` | `male`\|`female`\|`both` | `both` | Restrict to specified sex |
 | `--tech` | TEXT | None | Technology filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |
-| `--threads` | INTEGER | all CPUs | Number of worker threads for parallel annotation |
+| `--threads` | INTEGER | all CPUs | Parallel workers. Each is a process that uses one thread, so this is the number of cores used |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |
 | `--min-pass` | INTEGER | `0` | Min PASS carriers per partially-covered tech for hom-ref to be assumed (0 = disabled) |
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries per partially-covered tech (0 = disabled) |
@@ -133,7 +133,7 @@ afquery dump [OPTIONS]
 | `--by-tech` | flag | False | Disaggregate output by technology (adds `AC_<tech>` columns) |
 | `--by-phenotype` | TEXT | None | Disaggregate by specific phenotype codes. Repeatable. |
 | `--all-groups` | flag | False | Disaggregate by all sexes × technologies × phenotypes (Cartesian product) |
-| `--threads` | INTEGER | all CPUs | Number of worker threads for parallel export |
+| `--threads` | INTEGER | all CPUs | Parallel workers. Each is a process that uses one thread, so this is the number of cores used |
 | `--all-variants` | flag | False | Include variants with AC=0 (covered but not observed). WARNING: may produce very large output. |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |
 | `--min-pass` | INTEGER | `0` | Min PASS carriers per partially-covered tech for hom-ref to be assumed (0 = disabled) |

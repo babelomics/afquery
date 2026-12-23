@@ -28,10 +28,29 @@ import os
 from pathlib import Path
 from typing import Iterator
 
+import duckdb
+
 BUCKET_SIZE = 1_000_000
 
 PARTITIONED = "partitioned"
 FLAT = "flat"
+
+# Threads of a query that may read many files (region, batch). Measured with up to
+# 10,000 samples, more than this gain nothing.
+SCAN_THREADS = min(8, os.cpu_count() or 1)
+
+
+def connect(threads: int | None = 1, **config) -> duckdb.DuckDBPyConnection:
+    """In-memory DuckDB connection with `threads` threads, or one per core if None.
+
+    The number goes in when connecting because DuckDB starts one thread per core
+    as it opens, which a later ``SET threads`` does not avoid. One is enough to read
+    a single position, and is all that annotate, dump and the build may use in each
+    of their processes for their thread options to limit the total.
+    """
+    if threads is not None:
+        config["threads"] = threads
+    return duckdb.connect(config=config)
 
 
 def bucket_id(pos: int) -> int:

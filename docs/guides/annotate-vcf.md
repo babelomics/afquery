@@ -79,7 +79,7 @@ afquery annotate \
   --threads 8
 ```
 
-For large VCFs (100K+ variants), set `--threads` to the number of available cores.
+For large VCFs (100K+ variants), set `--threads` to the number of available cores. Each worker is a process that uses one thread, so `--threads 8` never uses more than 8 cores. Without the option there is one worker per core of the machine: on a shared machine or in a cluster job, always set it to the cores you were given. There is at most one worker per chromosome and 1-Mbp bucket with variants in the VCF.
 
 ---
 

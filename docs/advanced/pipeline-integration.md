@@ -132,7 +132,7 @@ rule merge_annotated:
 
 | Level | Mechanism | Notes |
 |-------|-----------|-------|
-| Per-file | `--threads N` in `afquery annotate` | Controls internal read-ahead and query parallelism |
+| Per-file | `--threads N` in `afquery annotate` | Number of parallel workers, one core each |
 | Per-sample | Pipeline-level (Nextflow channels, Snakemake wildcards) | Each sample runs as an independent process |
 | Per-chromosome | Split VCF → annotate → merge | Useful for very large single-sample VCFs |
 

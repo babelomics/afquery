@@ -5,7 +5,6 @@ import warnings
 from pathlib import Path
 from typing import NamedTuple
 
-import duckdb
 from pyroaring import BitMap
 
 from . import storage
@@ -712,7 +711,7 @@ class QueryEngine:
             return []
 
         cols = ", ".join(self._bitmap_cols(with_pos=False))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols} FROM read_parquet(?) WHERE pos = ?",
             [str(parquet_path), pos],
@@ -903,7 +902,7 @@ class QueryEngine:
         escaped_glob = parquet_glob.replace("'", "''")
 
         cols = ", ".join(self._bitmap_cols(with_pos=True))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(storage.SCAN_THREADS, temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
             f" FROM read_parquet('{escaped_glob}') WHERE pos BETWEEN ? AND ?",
@@ -982,7 +981,7 @@ class QueryEngine:
         cols = ", ".join(col_list)
         cols_aliased = ", ".join(f"v.{c}" for c in col_list)
 
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(storage.SCAN_THREADS, temp_directory="/tmp")
         if len(valid_positions) < BATCH_IN_THRESHOLD:
             placeholders = ", ".join("?" * len(valid_positions))
             rows = con.execute(
@@ -1095,7 +1094,7 @@ class QueryEngine:
             return []
 
         cols = ", ".join(self._bitmap_cols(with_pos=True))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
             " FROM read_parquet(?) WHERE pos = ?",

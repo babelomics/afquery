@@ -167,6 +167,8 @@ Use multiple threads for faster export:
 afquery dump --db ./db/ --threads 16 --output all_variants.csv
 ```
 
+Each worker is a process that uses one thread, so `--threads 16` never uses more than 16 cores. Without the option there is one worker per core of the machine.
+
 ---
 
 

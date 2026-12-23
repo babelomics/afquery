@@ -73,7 +73,7 @@ afquery create-db \
 |--------|---------|----------------|
 | `--build-threads` | all CPUs | Set to `min(cpu_count, available_RAM_GB / 2)` |
 | `--build-memory` | `2GB` | Increase for dense WGS regions or large cohorts |
-| `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) |
+| `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) and caps `--build-threads` |
 
 The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 32` and `--build-memory 4GB`, peak RAM usage is approximately `32 × 4 = 128 GB`.
 
