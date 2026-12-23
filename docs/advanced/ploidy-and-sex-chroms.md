@@ -172,7 +172,8 @@ Ploidy comes from each sample's sex and the position, not from how the VCF write
 
 - on chrX non-PAR or chrY in a male, a call naming two different alleles: a heterozygous call (`0/1`) or two ALT alleles (`1/2`). A male has a single copy there, so REF and ALT cannot both be his genotype; such a call usually comes from mis-mapped reads or contamination, and a 47,XXY sample registered as male shows it genuinely;
 - on chrM, two different ALT alleles (`1/2`). A `0/1` call on chrM is not inconsistent: it is heteroplasmy, a mix of mtDNA copies, and the sample is a carrier (see [chrM](#chrm_1));
-- on a diploid position, more than two copies across the records at that position (e.g. `1/1` for one ALT and `0/1` for another), or the same variant repeated with different genotypes (`0/1` and `1/1`).
+- on a diploid position, more than two copies across the records at that position (e.g. `1/1` for one ALT and `0/1` for another), or the same variant repeated with a different number of copies (`0/0`, `0/1` and `1/1` all differ);
+- on a haploid position, the same variant repeated as carried and as not carried (`1` and `0`).
 
 `create-db` and `update-db --add-samples` record every call of the sample at such a position as a failed call, so it counts in `N_FAIL` and is left out of AC and AN (counted as hom-ref with `--fail-as-ref`), and log a warning naming the sample and the positions.
 

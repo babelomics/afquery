@@ -69,6 +69,7 @@ def _is_inconsistent(
     alts: list[str],
     gt_acs: list[int],
     hets: list[bool],
+    not_carried: set[tuple[str, str]],
     ploidy: int,
     chrom: str,
 ) -> bool:
@@ -83,15 +84,21 @@ def _is_inconsistent(
     (1/1) names one allele and is read as haploid. chrM is haploid too, but there
     a 0/1 call is heteroplasmy, a mix of mtDNA copies, and only two ALT alleles
     are inconsistent. ``hets`` flags the records whose GT names two different
-    alleles. Alleles are told apart by REF and ALT. A repeated record counts once
-    if it agrees; with one and two copies of the allele (0/1 and 1/1) in a diploid
-    sample there is no telling which is right.
+    alleles. Alleles are told apart by REF and ALT.
+
+    A repeated record counts once if it agrees; if not, there is no telling which is
+    right. In a diploid sample the copies of the allele must match (0/0, 0/1 and 1/1
+    all differ), and in a haploid one whether it is carried. ``not_carried`` holds
+    the alleles that some record lists and its complete genotype does not carry.
+    Records of different ALTs never disagree, as in a split 1/2.
     """
     copies: dict[tuple[str, str], int] = {}
     disagree = False
     for ref, alt, ac in zip(refs, alts, gt_acs):
         if ac > 0:
             disagree |= copies.setdefault((ref, alt), ac) != ac
+    if ploidy in (1, 2) and not not_carried.isdisjoint(copies):
+        return True
     if ploidy == 1:
         if chrom != MITO_CHROM and any(hets):
             return True
@@ -148,6 +155,9 @@ def ingest_sample(
     # Per record: does the GT name two different alleles? Read by the ploidy
     # check only, not stored.
     hets: list[bool] = []
+    # Alleles of the current position with no copies in a complete genotype. A
+    # hom-ref call has no row, and is only read to check repeated records.
+    not_carried: set[tuple[str, str]] = set()
     inconsistent: list[str] = []
 
     # Rows of the current position, which are contiguous in a sorted VCF
@@ -160,7 +170,7 @@ def ingest_sample(
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
         if _is_inconsistent(
             refs[site_start:], alts[site_start:], gt_acs[site_start:],
-            hets[site_start:], ploidy, site[0],
+            hets[site_start:], not_carried, ploidy, site[0],
         ):
             for i in range(site_start, len(filter_passes)):
                 filter_passes[i] = False
@@ -175,12 +185,14 @@ def ingest_sample(
         gt = variant.genotypes[0]
         alleles = [a for a in gt[:-1] if a >= 0]
         het = len(set(alleles)) > 1
+        complete = len(alleles) == len(gt) - 1
 
         chrom = normalize_chrom(variant.CHROM)
         pos = variant.POS
         if (chrom, pos) != site:
             close_site()
             site, site_start = (chrom, pos), len(chroms)
+            not_carried.clear()
         ref = variant.REF
         # cyvcf2: FILTER is None for PASS/missing, string for others (e.g. "LowQual")
         fp = variant.FILTER is None or variant.FILTER == "PASS"
@@ -210,6 +222,8 @@ def ingest_sample(
         for alt_allele_num, alt_str in usable:
             ac = alleles.count(alt_allele_num)
             if ac == 0:
+                if complete:
+                    not_carried.add((ref, alt_str))
                 continue
 
             chroms.append(chrom)
@@ -273,8 +287,8 @@ def ingest_all(
     """Parallel ingestion via ProcessPoolExecutor. Collects all errors before raising.
 
     Warns, per sample, about positions recorded as failed because the genotype
-    exceeds the sample's ploidy or a repeated record disagrees. Samples skipped on resume were reported by the
-    run that ingested them.
+    exceeds the sample's ploidy or a repeated record disagrees. Samples skipped on
+    resume were reported by the run that ingested them.
     """
     args_list = [
         (s.sample_id, vcf_paths[i], tmp_dir, s.sex, genome_build)

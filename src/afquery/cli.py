@@ -384,8 +384,9 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
       AFQUERY_N_HOM_ALT   homozygous alt count, diploid; every carrier on chrM (per ALT)
       AFQUERY_N_HEMI      hemizygous carrier count, males on chrX non-PAR and chrY (per ALT)
       AFQUERY_N_HOM_REF   homozygous ref count (per ALT)
-      AFQUERY_N_FAIL      samples with a failed call: FILTER!=PASS or a genotype
-                          inconsistent with ploidy (per site)
+      AFQUERY_N_FAIL      samples with a failed call: FILTER!=PASS, a genotype
+                          inconsistent with ploidy, or a variant repeated with
+                          different genotypes (per site)
       AFQUERY_N_NO_COVERAGE  eligible samples lacking coverage evidence (per ALT)
 
     With --ci, also:

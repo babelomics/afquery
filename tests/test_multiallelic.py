@@ -347,6 +347,19 @@ def test_haploid_call_with_two_alts_is_failed(tmp_path, caplog):
     assert by_alt["A"].AN == ac_ref + by_alt["A"].AC + by_alt["T"].AC
 
 
+def test_reference_and_carrier_records_are_a_failed_call(tmp_path, caplog):
+    """REP has 0/0 and 0/1 for G>A: out of AC and AN, not a carrier."""
+    with caplog.at_level("WARNING", logger="afquery"):
+        db = _build_db(tmp_path, [
+            ("REP", "female", "WGS", [("chr1", 5000, "G", "A", "0/0"), ("chr1", 5000, "G", "A", "0/1")]),
+            ("HET", "female", "WGS", [("chr1", 5000, "G", "A", "0/1")]),
+            ("SPL", "female", "WGS", [("chr1", 5000, "G", "A", "0/0"), ("chr1", 5000, "G", "T", "0/1")]),
+        ])
+    assert "REP" in caplog.text and "SPL" not in caplog.text
+    got = {r.variant.alt: (r.AC, r.AN, r.N_FAIL, r.AC_REF) for r in db.query("chr1", 5000)}
+    assert got == {"A": (1, 4, 1, 2), "T": (1, 4, 1, 2)}
+
+
 def test_annotate_novel_position_has_no_coverage_evidence(panel_db, tmp_path):
     """Nothing is stored at chr1:5500, inside the panel: under --min-pass 1 the
     panel has no evidence there, as at any position where it has no carrier."""

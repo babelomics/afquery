@@ -166,6 +166,14 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 ---
 
+## N_FAIL at a position whose calls are all PASS
+
+**Cause:** The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also `0/0` and `0/1`, which used to count as a carrier). The build log names the samples and positions.
+
+**Fix:** Keep the right record in the VCF and rebuild the database. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
+
+---
+
 ## Carriers missing at records with `*`, `<*>` or `<NON_REF>`
 
 **Cause:** Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. `A` to `C,*`) was skipped entirely. So was one with `SVTYPE` and any other ALT next to the SNV.

@@ -161,7 +161,7 @@ Every query and annotated VCF reports:
 | `N_HOM_ALT` | Homozygous-alt PASS carriers (diploid); every carrier on chrM |
 | `N_HEMI` | Hemizygous PASS carriers: males on chrX outside the PARs and on chrY |
 | `N_HOM_REF` | Samples trusted as homozygous reference (hemizygous for REF where haploid) |
-| `N_FAIL` | Samples with a failed call (FILTER ≠ PASS, or a genotype inconsistent with ploidy) at the position (excluded from AC/AN) |
+| `N_FAIL` | Samples with a failed call (FILTER ≠ PASS, a genotype inconsistent with ploidy, or a variant repeated with different genotypes) at the position (excluded from AC/AN) |
 | `N_NO_COVERAGE` | Non-carriers on a partially-covered tech without sufficient evidence to call hom-ref |
 
 VCF INFO field names use the `AFQUERY_` prefix (e.g. `AFQUERY_AF`, `AFQUERY_N_NO_COVERAGE`). `query` and `dump` also report `n_eligible`, the number of samples that can be genotyped at the position.

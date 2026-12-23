@@ -451,6 +451,8 @@ class TestIngest:
         # One copy whether written 1 or 1/1
         ("male",   "chrX", 5_000_000, ["1", "1/1"],   False),
         ("male",   "chrM", 100,       ["0/1", "1/1"], False),
+        # On chrY a female has no allele to disagree about
+        ("female", "chrY", 2_700_000, ["0/1", "1/1"], False),
     ])
     def test_repeated_record_that_disagrees(self, tmp_path, sex, chrom, pos, gts, failed):
         """There is no telling which genotype is right, so the call fails."""
@@ -459,6 +461,49 @@ class TestIngest:
         out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")
         assert inconsistent == ([f"{chrom}:{pos}"] if failed else [])
         assert pq.read_table(out)["filter_pass"].to_pylist() == [not failed] * 2
+
+    @pytest.mark.parametrize("sex,chrom,pos,records,failed", [
+        ("female", "chr1", 1000,      [("T", "0/0"), ("T", "0/1")], True),
+        ("female", "chr1", 1000,      [("T", "0/1"), ("T", "0/0")], True),
+        ("female", "chr1", 1000,      [("T", "0|0"), ("T", "1/1")], True),
+        ("female", "chrX", 5_000_000, [("T", "0/0"), ("T", "0/1")], True),
+        ("male",   "chrX", 100_000,   [("T", "0/0"), ("T", "0/1")], True),   # PAR
+        ("male",   "chrX", 5_000_000, [("T", "0"), ("T", "1")], True),
+        ("male",   "chrX", 5_000_000, [("T", "1/1"), ("T", "0/0")], True),
+        ("male",   "chrY", 2_700_000, [("T", "1"), ("T", "0")], True),
+        ("male",   "chrM", 100,       [("T", "0/1"), ("T", "0/0")], True),
+        # A record of two ALTs says how many copies there are of each
+        ("female", "chr1", 1000,      [("T,G", "0/1"), ("T", "0/0")], True),
+        ("female", "chr1", 1000,      [("T,G", "0/1"), ("G", "0/0")], False),
+        # A split 1/2, 0/1 or 1/1, and calls of another ALT
+        ("female", "chr1", 1000,      [("T", "0/1"), ("G", "0/0")], False),
+        ("female", "chr1", 1000,      [("T", "0/0"), ("G", "1/1")], False),
+        ("male",   "chrX", 5_000_000, [("T", "0"), ("G", "1")], False),
+        # An incomplete genotype does not say that the allele is absent
+        ("female", "chr1", 1000,      [("T", "0/1"), ("T", "0/.")], False),
+        ("female", "chr1", 1000,      [("T", "./."), ("T", "0/1")], False),
+        # No allele to genotype: chrY in a female
+        ("female", "chrY", 2_700_000, [("T", "0/0"), ("T", "0/1")], False),
+    ])
+    def test_reference_call_against_a_carrier_call(self, tmp_path, sex, chrom, pos, records, failed):
+        """0/0 next to 0/1 for the same REF and ALT are two genotypes. Each case has one row."""
+        vcf = tmp_path / "s0.vcf"
+        _write_vcf(vcf, "S0", [(chrom, pos, "A", alt, gt) for alt, gt in records])
+        out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")
+        assert inconsistent == ([f"{chrom}:{pos}"] if failed else [])
+        assert pq.read_table(out)["filter_pass"].to_pylist() == [not failed]
+
+    def test_reference_call_is_compared_within_its_position_and_ref(self, tmp_path):
+        vcf = tmp_path / "s0.vcf"
+        _write_vcf(vcf, "S0", [
+            ("chr1", 1000, "A", "T", "0/0"),
+            ("chr1", 1001, "A", "T", "0/1"),
+            ("chr1", 2000, "GA", "A", "0/0"),
+            ("chr1", 2000, "G", "A", "0/1"),
+        ])
+        out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), "female", "GRCh37")
+        assert inconsistent == []
+        assert pq.read_table(out)["filter_pass"].to_pylist() == [True, True]
 
     def test_more_than_two_copies_recorded_as_failed(self, tmp_path):
         """1/1 for one ALT and 0/1 for another in separate records: three copies."""

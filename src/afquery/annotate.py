@@ -235,8 +235,9 @@ def annotate_vcf(
     })
     fields.append({
         "ID": "AFQUERY_N_FAIL", "Number": "1", "Type": "Integer",
-        "Description": "Eligible samples with a failed call (FILTER!=PASS, or a "
-                       "genotype inconsistent with ploidy) for any allele at the position",
+        "Description": "Eligible samples with a failed call (FILTER!=PASS, a genotype "
+                       "inconsistent with ploidy, or a variant repeated with different "
+                       "genotypes) for any allele at the position",
     })
     fields.append({
         "ID": "AFQUERY_N_NO_COVERAGE", "Number": "A", "Type": "Integer",
