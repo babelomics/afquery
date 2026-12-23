@@ -150,6 +150,14 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 ---
 
+## Capture regions "are empty", or `ParserError`, with a BED that has regions
+
+**Cause:** Before 0.9.0, a BED starting with comments (`#`), `browser` or `track` lines, as Agilent files do, was read as empty or stopped the build.
+
+**Fix:** Rebuild the database with 0.9.0 or later, or remove those lines first.
+
+---
+
 ## AC higher than AN, or negative AC_REF
 
 **Cause:** Before 0.9.0, a VCF that repeated a variant with different genotypes (`0/1` and `1/1`) added up both.

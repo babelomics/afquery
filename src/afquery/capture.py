@@ -1,9 +1,9 @@
 import bisect
+import io
 import itertools
 import os
 import pickle
 import sqlite3
-import warnings
 from typing import TYPE_CHECKING
 
 from .constants import ALL_CHROMS, normalize_chrom
@@ -11,6 +11,19 @@ from .models import Technology
 
 if TYPE_CHECKING:
     import pyranges as pr
+
+
+def _is_bed_header(line: str) -> bool:
+    fields = line.split(maxsplit=1)
+    return not fields or fields[0].startswith("#") or fields[0] in ("browser", "track")
+
+
+def _starts_with_region(line: str) -> bool:
+    try:
+        int(line.split()[1])
+    except (IndexError, ValueError):
+        return False
+    return True
 
 
 class CaptureIndex:
@@ -62,22 +75,30 @@ class CaptureIndex:
 
     @classmethod
     def from_bed(cls, bed_path: str) -> "CaptureIndex":
+        """Index the regions of a BED file, empty if it has none.
+
+        Comments, ``browser`` and ``track`` lines and blank lines are ignored wherever
+        they are, and so is a line of column names before the first region.
+        """
+        with open(bed_path, encoding="utf-8-sig", errors="replace") as fh:
+            lines = [line for line in fh if not _is_bed_header(line)]
+        if lines and not _starts_with_region(lines[0]):
+            del lines[0]
+        if not lines or lines[0].count("\t") < 2:
+            # No regions, or not tab-separated. The caller reports it (see describe_capture_problem)
+            return cls()
+
         # Slow to import and only needed to read a BED, never to query a database
         import pandas as pd
         import pyranges as pr
 
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=pd.errors.DtypeWarning)
-            try:
-                ranges = pr.read_bed(bed_path)
-            except (IndexError, AssertionError, pd.errors.EmptyDataError):
-                # pyranges raises rather than returning an empty frame when a BED
-                # holds no intervals: IndexError for a zero-byte file, AssertionError
-                # for a comment-only one. An empty index is the honest representation
-                # — the caller reports it (see describe_capture_problem) instead of
-                # the build dying on an opaque traceback.
-                return cls()
-        return cls(pyranges_obj=ranges)
+        # Name and later columns are not used, and may differ between tracks
+        df = pd.read_csv(
+            io.StringIO("".join(lines)), sep="\t", header=None,
+            names=["Chromosome", "Start", "End"], usecols=[0, 1, 2],
+            dtype={"Chromosome": "category"},
+        )
+        return cls(pyranges_obj=pr.PyRanges(df))
 
     def covers(self, chrom: str, pos: int, padding_bp: int = 0) -> bool:
         """Return True if 1-based pos is within any region for this chrom.

@@ -149,10 +149,57 @@ def test_from_bed_empty_file_does_not_raise(tmp_path):
 
 
 def test_from_bed_comment_only_does_not_raise(tmp_path):
-    # pyranges raises AssertionError here rather than IndexError — both must be caught.
     bed = tmp_path / "comment.bed"
     bed.write_text("# no regions\n")
     assert CaptureIndex.from_bed(str(bed)).is_empty() is True
+
+
+@pytest.mark.parametrize("text", [
+    "browser position chr1:1-10\ntrack name=\"x\" description=\"y\"\n",
+    "\n# a\n\n",
+    "chrom\tstart\tend\n",
+    "chr1 100 200\n",     # not tab-separated
+])
+def test_from_bed_without_regions_is_reported(tmp_path, text):
+    bed = tmp_path / "kit.bed"
+    bed.write_text(text)
+    idx = CaptureIndex.from_bed(str(bed))
+    assert idx.is_empty()
+    assert "are empty" in describe_capture_problem(idx, "kit")
+
+
+# --- header lines ---
+
+R1, R2 = "chr1\t100\t200\n", "chr1\t300\t400\n"
+TRACK = 'track name="Covered" description="Agilent SureSelect"\n'
+
+
+@pytest.mark.parametrize("text", [
+    R1 + R2,
+    "# comment\n" + R1 + R2,
+    TRACK + R1 + R2,
+    "browser position chr1:1-10\n" + TRACK + R1 + R2,
+    "browser position chr1:1-10\r\n" + (TRACK + R1 + R2).replace("\n", "\r\n"),
+    R1 + "#comment\n" + TRACK + R2,
+    R1 + "\n" + TRACK + "chr1\t300\t400\tref|GENE\t0\t+\n",   # tracks with other columns
+    "chrom\tstart\tend\n" + R1 + R2,
+    "# comment\nchrom\tstart\tend\n" + R1 + R2,
+    "\ufeff" + R1 + R2,
+    "\n" + R1 + R2,
+])
+def test_from_bed_ignores_header_lines(tmp_path, text):
+    bed = tmp_path / "kit.bed"
+    bed.write_text(text, encoding="utf-8", newline="")
+    idx = CaptureIndex.from_bed(str(bed))
+    covered = [pos for pos in range(1, 1000) if idx.covers("chr1", pos)]
+    assert covered == [*range(101, 201), *range(301, 401)]
+
+
+def test_from_bed_keeps_a_contig_named_like_a_header(tmp_path):
+    """Only the whole words track and browser start a header line."""
+    bed = tmp_path / "kit.bed"
+    bed.write_text("track1\t100\t200\n" + R1)
+    assert CaptureIndex.from_bed(str(bed)).indexed_chroms() == {"chrtrack1", "chr1"}
 
 
 # --- problem reporting ---
