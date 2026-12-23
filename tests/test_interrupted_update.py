@@ -1,0 +1,267 @@
+"""An interrupted update must leave a database that answers right or not at all."""
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+from click.testing import CliRunner
+from pyroaring import BitMap
+
+import afquery.preprocess.transaction as transaction
+from afquery import storage
+from afquery.bitmaps import deserialize, serialize
+from afquery.cli import cli
+from afquery.database import Database
+from afquery.preprocess import run_preprocess
+from afquery.preprocess.update import (
+    UpdateError, add_samples, check_database, recover_update, remove_samples,
+)
+
+DRIVER = Path(__file__).parent / "interrupt_driver.py"
+
+SHARED = [("chr1", 1500, "0/1"), ("chr1", 2_500_000, "1/1"), ("chr2", 1500, "0/1")]
+
+
+def _vcf(path, calls):
+    lines = ["##fileformat=VCFv4.2",
+             '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">',
+             "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS"]
+    lines += [f"{c}\t{p}\t.\tA\tT\t.\tPASS\t.\tGT\t{gt}" for c, p, gt in calls]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _manifest(work, name, samples):
+    lines = ["sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\tpadding_bp"]
+    for sample, tech, padding, calls in samples:
+        _vcf(work / f"{sample}.vcf", calls)
+        lines.append(f"{sample}\tfemale\t{tech}\t{sample}.vcf\tP\t{padding}")
+    (work / name).write_text("\n".join(lines) + "\n")
+
+
+@pytest.fixture(scope="module")
+def work(tmp_path_factory):
+    work = tmp_path_factory.mktemp("interrupted")
+    (work / "beds").mkdir()
+    for kit in ("kit", "kit2"):
+        (work / "beds" / f"{kit}.bed").write_text(
+            "chr1\t999\t2000\nchr1\t2499000\t2501000\nchr2\t999\t2000\nchr3\t999\t2000\n")
+    _manifest(work, "db.tsv", [
+        ("w", "WGS", "", SHARED + [("chr1", 990, "0/1")]),
+        ("w2", "WGS", "", [("chr2", 1700, "0/1")]),
+        ("a", "kit", "", SHARED[:2] + [("chr2", 1600, "0/1")]),
+        ("b", "kit", "", SHARED[1:]),
+    ])
+    # An existing kit, with the first padded sample, a new kit and a new chromosome
+    _manifest(work, "add.tsv", [
+        ("c", "kit", 50, SHARED + [("chr1", 990, "1/1"), ("chr1", 1800, "0/1")]),
+        ("d", "kit2", "", [("chr1", 1500, "0/1"), ("chr3", 1500, "0/1")]),
+    ])
+    # It carries nothing else, so any other call it shows was somebody else's
+    _manifest(work, "next.tsv", [("n", "kit", "", [("chr2", 1900, "0/1")])])
+    run_preprocess(str(work / "db.tsv"), str(work / "db"), "GRCh38",
+                   bed_dir=str(work / "beds"), threads=1, min_covered=2)
+    # A database with bits to clear, as releases before 0.9.0 could leave them
+    shutil.copytree(work / "db", work / "db_dirty")
+    for path in storage.iter_variant_parquets(work / "db_dirty" / "variants"):
+        _set_bit(path, 77)
+    manifest = json.loads((work / "db_dirty" / "manifest.json").read_text())
+    manifest["next_sample_id"] = 100
+    (work / "db_dirty" / "manifest.json").write_text(json.dumps(manifest))
+    return work
+
+
+def _set_bit(path, sample_id):
+    table = pq.read_table(path)
+    column = table.schema.get_field_index("het_bitmap")
+    bitmaps = [serialize(deserialize(b) | BitMap([sample_id]))
+               for b in table["het_bitmap"].to_pylist()]
+    import pyarrow as pa
+    table = table.set_column(column, table.schema.field(column),
+                             pa.array(bitmaps, type=pa.large_binary()))
+    pq.write_table(table, path)
+
+
+@pytest.fixture
+def db(work, tmp_path):
+    shutil.copytree(work / "db", tmp_path / "db")
+    return str(tmp_path / "db")
+
+
+def _add(work, db, manifest="add.tsv", **kwargs):
+    return add_samples(db, str(work / manifest), threads=1, bed_dir=str(work / "beds"), **kwargs)
+
+
+def _contents(db):
+    return {str(p.relative_to(db)): p.read_bytes() for p in sorted(Path(db).rglob("*"))
+            if p.is_file()}
+
+
+@pytest.mark.parametrize("mode", ["kill", "error"])
+@pytest.mark.parametrize("operation", ["add", "remove", "compact", "metadata"])
+def test_interrupted_at_every_step(work, operation, mode):
+    # The steps are shared out among several processes, only to save time
+    n = max(1, min(8, len(os.sched_getaffinity(0))))
+    drivers = [
+        subprocess.Popen(
+            [sys.executable, str(DRIVER), str(work), operation, mode, str(first), str(n)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for first in range(1, n + 1)
+    ]
+    outputs = [d.communicate() for d in drivers]
+    assert not any(d.returncode for d in drivers), outputs
+    reports = [json.loads(out.splitlines()[-1]) for out, _ in outputs]
+    assert [p for r in reports for p in r["problems"]] == []
+    assert sum(r["steps"] for r in reports) > 3
+    if operation in ("add", "remove"):
+        for state in ("before", "refused"):
+            assert sum(r["seen"][state] for r in reports) > 5
+
+
+@pytest.fixture
+def interrupted_db(work, db, monkeypatch):
+    """Killed after the commit, with some files already in place."""
+    original, moved = os.replace, []
+
+    def replace(source, target):
+        moved.append(target)
+        if len(moved) == 3:
+            raise KeyboardInterrupt
+        original(source, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(transaction.os, "replace", replace)
+        with pytest.raises(KeyboardInterrupt):
+            _add(work, db)
+    assert storage.update_pending(db)
+    return db
+
+
+@pytest.mark.parametrize("args", [
+    ["query", "--locus", "chr1:1500"],
+    ["dump"],
+    ["info"],
+    ["variant-info", "--locus", "chr1:1500"],
+])
+def test_cli_refuses_a_half_applied_database(interrupted_db, args):
+    result = CliRunner().invoke(cli, [args[0], "--db", interrupted_db, *args[1:]])
+    assert result.exit_code == 1
+    assert "Error: An update of" in result.output and "--recover" in result.output
+
+
+def test_check_reports_a_half_applied_database(interrupted_db):
+    results = check_database(interrupted_db)
+    assert [r.severity for r in results] == ["error"] and "--recover" in results[0].message
+
+
+def test_older_releases_cannot_open_a_half_applied_database(interrupted_db):
+    # They read this file first and know nothing about the marker
+    assert not Path(interrupted_db, "manifest.json").exists()
+
+
+def test_cli_recover(work, interrupted_db):
+    run = lambda: CliRunner().invoke(cli, ["update-db", "--db", interrupted_db, "--recover"])  # noqa: E731
+    result = run()
+    assert result.exit_code == 0 and "Completed the interrupted update." in result.output
+    assert {s["sample_name"] for s in Database(interrupted_db).list_samples()} == set("wabcd") | {"w2"}
+    assert "No interrupted update found." in run().output
+
+
+def test_create_db_does_not_mix_with_an_interrupted_update(work, interrupted_db):
+    def create(force):
+        run_preprocess(str(work / "next.tsv"), interrupted_db, "GRCh38",
+                       bed_dir=str(work / "beds"), threads=1, force=force)
+
+    with pytest.raises(storage.InterruptedUpdateError, match="--force"):
+        create(False)
+    create(True)
+    assert not recover_update(interrupted_db)
+    assert [s["sample_name"] for s in Database(interrupted_db).list_samples()] == ["n"]
+
+
+def test_failed_update_leaves_every_file_as_it_was(work, db, monkeypatch):
+    before = _contents(db)
+    monkeypatch.setattr("afquery.preprocess.update._regenerate_precomputed_bitmaps",
+                        lambda con: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        _add(work, db)
+    with pytest.raises(ZeroDivisionError):
+        remove_samples(db, ["a"])
+    assert _contents(db) == before
+
+
+def test_updates_exclude_each_other(work, db, monkeypatch):
+    original = sqlite3.connect
+    monkeypatch.setattr(transaction.sqlite3, "connect", lambda p: original(p, timeout=0.1))
+    with transaction.exclusive_access(db):
+        assert Database(db).query("chr1", 1500)    # queries are not blocked
+        with pytest.raises(UpdateError, match="Another update is running"):
+            _add(work, db)
+    _add(work, db)
+
+
+def test_calls_left_by_an_older_release_are_not_inherited(work, db):
+    # What 0.8.0 left when killed between merging and registering the samples
+    next_id = len(Database(db).list_samples())
+    _set_bit(storage.bucket_path(Path(db, "variants"), "chr2", 0), next_id)
+    before = _contents(db)
+    with pytest.raises(UpdateError, match="--compact"):
+        _add(work, db, "next.tsv")
+    assert _contents(db) == before
+    Database(db).compact()
+    _add(work, db, "next.tsv")
+    r = Database(db).query("chr2", 1700)[0]
+    assert (r.AC, r.N_HET) == (1, 1)
+
+
+def test_opening_a_database_during_an_update(work, db, monkeypatch):
+    """The old manifest and the new samples must not be combined."""
+    from afquery import query
+    original = query.load_sample_padding
+
+    def load(con):
+        monkeypatch.undo()
+        _add(work, db, "next.tsv")
+        return original(con)
+
+    monkeypatch.setattr(query, "load_sample_padding", load)
+    with pytest.raises(storage.InterruptedUpdateError, match="Try again"):
+        Database(db)
+    assert Database(db).info()["sample_count"] == 5
+
+
+def test_update_of_something_else(work, tmp_path):
+    with pytest.raises(UpdateError, match="is not an afquery database"):
+        _add(work, str(tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_metadata_is_copied_exactly(work, db):
+    _add(work, db)
+    copies = []
+    for path in (Path(db, "metadata.sqlite"), Path(db, "again.sqlite")):
+        if path.name == "again.sqlite":
+            con = sqlite3.connect(path)
+            con.execute("BEGIN")
+            transaction._copy_contents(Path(db, "metadata.sqlite"), con)
+            con.commit()
+            con.close()
+        con = sqlite3.connect(path)
+        copies.append(sorted(con.iterdump()))
+        con.close()
+    assert copies[0] == copies[1]
+
+
+def test_databases_keep_their_format(work, db):
+    _add(work, db)
+    remove_samples(db, ["d"])
+    names = {p.split("/")[0] for p in _contents(db)}
+    assert names == {"manifest.json", "metadata.sqlite", "capture", "variants"}
+    assert {r[0] for r in sqlite3.connect(f"{db}/metadata.sqlite").execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")} == {
+        "samples", "technologies", "sample_phenotype", "precomputed_bitmaps", "changelog",
+        "sqlite_sequence"}

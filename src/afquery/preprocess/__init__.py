@@ -7,6 +7,7 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 
+from .. import storage
 from ..bitmaps import serialize, build_sex_bitmaps, build_phenotype_bitmaps, build_tech_bitmaps
 from ..constants import VALID_GENOME_BUILDS
 from ..models import Sample, Technology
@@ -14,7 +15,7 @@ from .build import build_all_parquets, consolidate_temp_files
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
-from .update import store_sample_padding, add_samples, remove_samples, check_database, UpdateError, CheckResult
+from .update import store_sample_padding, add_samples, remove_samples, check_database, recover_update, UpdateError, CheckResult
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,15 @@ def run_preprocess(
 
     logger.info("[preprocess] Manifest: %d sample(s), %d technology/ies, build=%s",
                 len(samples_raw), len(techs_raw), genome_build)
+
+    # Finishing an old update later would overwrite the new database
+    if storage.update_pending(output_dir):
+        if not force:
+            raise storage.InterruptedUpdateError(
+                f"{output_dir} holds a database whose last update was interrupted. "
+                f"{storage.recovery_hint(output_dir)} Use --force to replace the database."
+            )
+        shutil.rmtree(os.path.join(output_dir, storage.READY_DIR))
 
     variants_dir = os.path.join(output_dir, "variants")
     os.makedirs(variants_dir, exist_ok=True)

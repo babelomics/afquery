@@ -74,6 +74,7 @@ def _parse_schema_version(s: str) -> tuple[int, ...]:
 class QueryEngine:
     def __init__(self, db_path: str):
         self._db = Path(db_path)
+        storage.check_readable(self._db)
         self._manifest = json.loads((self._db / "manifest.json").read_text())
         self._genome_build = self._manifest["genome_build"]
         self._schema_version = self._manifest.get("schema_version", "1.0")
@@ -176,6 +177,16 @@ class QueryEngine:
             for i in range(len(at_least) - 2, -1, -1):
                 at_least[i] = at_least[i] | at_least[i + 1]
             self._padding_levels.append((capture_idx, paddings, at_least))
+
+        # Everything read above must belong together. Adding or removing samples, the only
+        # changes made of several files, moves at least one of these numbers.
+        storage.check_readable(self._db)
+        manifest = json.loads((self._db / "manifest.json").read_text())
+        if any(manifest.get(k) != self._manifest.get(k)
+               for k in ("sample_count", "next_sample_id")):
+            raise storage.InterruptedUpdateError(
+                f"{self._db} was updated while it was being opened. Try again."
+            )
 
         # Cache parquet glob patterns per chrom (avoids filesystem scan on every query)
         self._glob_cache: dict[str, str | None] = {}

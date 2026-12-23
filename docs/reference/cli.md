@@ -186,7 +186,7 @@ Add samples, remove samples, update sample metadata, or compact the database.
 afquery update-db [OPTIONS]
 ```
 
-At least one of `--remove-samples`, `--add-samples`, `--compact`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact.
+At least one of `--remove-samples`, `--add-samples`, `--compact`, `--recover`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact. Each one is applied completely or not at all. See [Interrupted Updates](../guides/update-database.md#interrupted-updates).
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -194,6 +194,7 @@ At least one of `--remove-samples`, `--add-samples`, `--compact`, `--update-samp
 | `--remove-samples` | TEXT | None | Sample name(s) to remove. Repeatable; comma-separated or multiple flags. |
 | `--add-samples` | PATH | None | Manifest TSV of new samples to add. Repeatable for multiple manifests. It may have a [`padding_bp`](../guides/update-database.md#padding-of-new-samples) column. |
 | `--compact` | flag | False | Remove dead bits from removed samples to reclaim disk space |
+| `--recover` | flag | False | Complete an update that was interrupted while its files were being put in place. Any other update does it too. |
 | `--update-sample` | TEXT | None | Sample name to update (single-sample metadata mode). Requires `--set-sex` and/or `--set-phenotype`. |
 | `--set-sex` | TEXT | None | New sex for `--update-sample`. Options: `male`, `female`. |
 | `--set-phenotype` | TEXT | None | New phenotype codes (comma-separated) for `--update-sample`. Replaces all current codes. |

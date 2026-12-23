@@ -7,6 +7,7 @@ import click
 from afquery import __version__
 
 from .database import Database
+from .storage import InterruptedUpdateError
 
 
 def _expand_tokens(values: tuple[str, ...]) -> list[str]:
@@ -220,7 +221,18 @@ technology) without rescanning VCFs.
 """
 
 
-@click.group(help=_CLI_HELP)
+class _Cli(click.Group):
+    """Report an unfinished update as an error message instead of a traceback."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except InterruptedUpdateError as e:
+            click.echo(f"Error: {e}", err=True)
+            raise SystemExit(1)
+
+
+@click.group(help=_CLI_HELP, cls=_Cli)
 @click.version_option(version=__version__, prog_name="afquery", message="%(prog)s %(version)s")
 def cli():
     pass
@@ -656,6 +668,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
 @click.option("--remove-samples", multiple=True, help="Sample name(s) to remove. Repeatable; comma-separated or multiple flags.")
 @click.option("--add-samples",    multiple=True, type=click.Path(exists=True), help="Manifest TSV of new samples to add. Repeatable for multiple manifests.")
 @click.option("--compact",        is_flag=True, help="Remove dead bits from removed samples to reclaim disk space.")
+@click.option("--recover",        is_flag=True, help="Complete an update that was interrupted while its files were being put in place. Any other update does it too.")
 @click.option("--update-sample",  default=None, help="Sample name to update (single-sample metadata mode).")
 @click.option("--set-sex",        default=None, type=click.Choice(["male", "female"]), help="New sex for --update-sample. Options: male, female.")
 @click.option("--set-phenotype",  default=None, help="New phenotype codes (comma-separated) for --update-sample. Replaces all current codes.")
@@ -667,13 +680,14 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
 @click.option("--db-version", "db_version", default=None, help="New version label after update. (default: auto-increment current version)")
 @click.option("--verbose", "-v",  is_flag=True, help="Verbose output with per-item progress. (default: false)")
 def update_db_command(
-    db, remove_samples, add_samples, compact,
+    db, remove_samples, add_samples, compact, recover,
     update_sample, set_sex, set_phenotype, update_samples_file, operator_note,
     threads, tmp_dir, bed_dir, db_version, verbose,
 ):
     """Update an existing database: remove samples, add samples, update metadata, and/or compact.
 
     Operations are applied in order: remove → update-metadata → add → compact.
+    Each one is applied completely or not at all, even if the process is killed.
 
     \b
     Update metadata for a single sample:
@@ -685,9 +699,9 @@ def update_db_command(
       afquery update-db --db ./db/ --update-samples-file changes.tsv
     """
     has_metadata_update = bool(update_sample or update_samples_file)
-    if not any([remove_samples, add_samples, compact, has_metadata_update]):
+    if not any([remove_samples, add_samples, compact, recover, has_metadata_update]):
         raise click.UsageError(
-            "At least one of --remove-samples, --add-samples, --compact, "
+            "At least one of --remove-samples, --add-samples, --compact, --recover, "
             "--update-sample, or --update-samples-file is required."
         )
 
@@ -705,6 +719,7 @@ def update_db_command(
         remove_samples as _remove_samples,
         update_sample_metadata as _update_metadata,
         parse_updates_tsv,
+        recover_update,
         UpdateError,
     )
     from .preprocess.manifest import ManifestError
@@ -713,6 +728,10 @@ def update_db_command(
     from pathlib import Path
 
     try:
+        if recover:
+            click.echo("Completed the interrupted update." if recover_update(db)
+                       else "No interrupted update found.")
+
         if remove_samples:
             names = _expand_tokens(remove_samples)
             result = _remove_samples(db, names)

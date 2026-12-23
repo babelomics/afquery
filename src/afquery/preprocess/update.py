@@ -23,12 +23,9 @@ from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_t
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
+from .transaction import StagedUpdate, UpdateError, exclusive_access, recover_update, staged_update
 
 logger = logging.getLogger(__name__)
-
-
-class UpdateError(RuntimeError):
-    pass
 
 
 @dataclass
@@ -59,7 +56,9 @@ def _update_manifest(
     sample_count: int,
     next_sample_id: int | None = None,
     db_version: str | None = None,
+    out_path: str | os.PathLike | None = None,
 ) -> None:
+    """Rewrite manifest.json, or write the new version to ``out_path``."""
     path = os.path.join(db_dir, "manifest.json")
     try:
         with open(path) as f:
@@ -72,6 +71,10 @@ def _update_manifest(
         manifest["next_sample_id"] = next_sample_id
     if db_version is not None:
         manifest["db_version"] = db_version
+    if out_path is not None:
+        with open(out_path, "w") as f:
+            json.dump(manifest, f, indent=2)
+        return
     tmp_path = path + ".tmp"
     with open(tmp_path, "w") as f:
         json.dump(manifest, f, indent=2)
@@ -170,11 +173,17 @@ def _merge_rows_into_file(
     min_covered: int,
     wes_tech_bitmaps: dict[int, BitMap] | None,
     row_group_size: int,
+    staged: StagedUpdate,
+    first_new_id: int,
 ) -> tuple[int, int]:
-    """Merge pre-aggregated rows into one Parquet file, rewriting it atomically.
+    """Merge pre-aggregated rows into one Parquet file, staging its new version.
 
     `out_path` is a flat per-chromosome file or a single bucket; the read, merge,
     Phase 2 recompute, sort and write are identical either way.
+
+    A stored bit from `first_new_id` on belongs to nobody. Releases up to 0.8.0 left
+    them when an update was interrupted, and merging would hand those calls to the
+    samples being added, so it raises UpdateError.
 
     `new_rows` may be empty. That is the recompute-only call used for buckets of
     an affected chromosome that received no new data but whose filtered_bitmap
@@ -205,7 +214,14 @@ def _merge_rows_into_file(
             else:
                 filt_bm = BitMap()
                 qp_bm = BitMap()
-            existing[(pos, ref, alt)] = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
+            bitmaps = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
+            if any(bm and bm.max() >= first_new_id for bm in bitmaps):
+                raise UpdateError(
+                    f"{out_path} holds calls of samples that are not in the database, "
+                    "left by an update that an older release did not finish. Remove them "
+                    "with 'afquery update-db --compact' and add the samples again."
+                )
+            existing[(pos, ref, alt)] = bitmaps
 
     dirty = bool(new_rows)
     new_variants = 0
@@ -244,7 +260,7 @@ def _merge_rows_into_file(
     if not dirty or not existing:
         return (0, 0)
 
-    # Sort by (pos, alt) and write atomically
+    # Sort by (pos, alt)
     sorted_keys = sorted(existing.keys(), key=lambda k: (k[0], k[2]))
 
     table = _make_table(
@@ -258,10 +274,7 @@ def _merge_rows_into_file(
         [serialize(existing[k][4]) for k in sorted_keys],
     )
 
-    storage.ensure_parent(out_path)
-    tmp_path = out_path + ".tmp"
-    pq.write_table(table, tmp_path, row_group_size=row_group_size)
-    os.replace(tmp_path, out_path)
+    pq.write_table(table, staged.path_for(out_path), row_group_size=row_group_size)
 
     return (new_variants, updated_variants)
 
@@ -270,12 +283,14 @@ def _merge_chromosome_parquet(
     chrom: str,
     db_dir: str,
     update_tmp_dir: str,
+    staged: StagedUpdate,
+    first_new_id: int,
     row_group_size: int = 100_000,
     coverage_filter: dict | None = None,
     wes_tech_bitmaps: dict[int, BitMap] | None = None,
     layout: str | None = None,
 ) -> tuple[int, int]:
-    """Merge new temp files into a chromosome's variant store.
+    """Merge new temp files into a chromosome's variant store, staging the result.
 
     Returns (new_variants, updated_variants).
 
@@ -384,7 +399,7 @@ def _merge_chromosome_parquet(
     if chrom_fmt == storage.FLAT:
         return _merge_rows_into_file(
             str(storage.flat_path(variants_dir, chrom)), prepared,
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged, first_new_id,
         )
 
     by_bucket: dict[int, list] = {}
@@ -402,7 +417,7 @@ def _merge_chromosome_parquet(
     for bid in sorted(target_ids):
         n, u = _merge_rows_into_file(
             str(storage.bucket_path(variants_dir, chrom, bid)), by_bucket.get(bid, []),
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged, first_new_id,
         )
         total_new += n
         total_updated += u
@@ -410,8 +425,10 @@ def _merge_chromosome_parquet(
     return (total_new, total_updated)
 
 
-def _clear_bits_from_parquet(parquet_file: str, removal_ids: BitMap) -> None:
-    """Clear removal_ids bits from het/hom/fail/filtered/quality_pass bitmaps. Rewrites atomically if dirty."""
+def _clear_bits_from_parquet(
+    parquet_file: str, removal_ids: BitMap, staged: StagedUpdate,
+) -> None:
+    """Clear removal_ids bits from het/hom/fail/filtered/quality_pass bitmaps. Stages a new version if dirty."""
     table = pq.read_table(parquet_file)
     has_phase2 = (
         "filtered_bitmap" in table.schema.names
@@ -468,9 +485,7 @@ def _clear_bits_from_parquet(parquet_file: str, removal_ids: BitMap) -> None:
         schema=PARQUET_SCHEMA,
     )
 
-    tmp_path = parquet_file + ".tmp"
-    pq.write_table(new_table, tmp_path)
-    os.replace(tmp_path, parquet_file)
+    pq.write_table(new_table, staged.path_for(parquet_file))
 
 
 # ---- Public functions ----
@@ -563,11 +578,8 @@ def update_sample_metadata(
     if not updates:
         return []
 
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    manifest = _read_manifest(db_dir)
-
-    con = sqlite3.connect(db_path)
-    try:
+    with exclusive_access(db_dir) as con:
+        manifest = _read_manifest(db_dir)
         existing_samples: dict[str, int] = {
             r[0]: r[1]
             for r in con.execute(
@@ -667,17 +679,16 @@ def update_sample_metadata(
             changelog_entries.append(entry)
 
         _regenerate_precomputed_bitmaps(con)
+
+        # The commit applies every change at once. A failure between the two only
+        # leaves a version label increased for nothing.
+        current_version = manifest.get("db_version", "1.0")
+        _update_manifest(
+            db_dir,
+            manifest["sample_count"],
+            db_version=_bump_version(current_version),
+        )
         con.commit()
-
-    finally:
-        con.close()
-
-    current_version = manifest.get("db_version", "1.0")
-    _update_manifest(
-        db_dir,
-        manifest["sample_count"],
-        db_version=_bump_version(current_version),
-    )
 
     logger.info(
         "[update-metadata] Done. %d field change(s) applied.", len(changelog_entries)
@@ -703,43 +714,41 @@ def add_samples(
     # Resolve threads: None → all available CPU cores
     effective_threads = max(1, os.cpu_count() or 1) if threads is None else max(1, threads)
 
-    # 1. Read DB manifest
-    manifest = _read_manifest(db_dir)
-    db_genome_build = manifest["genome_build"]
+    # Nothing below changes the database until staged.commit()
+    with staged_update(db_dir) as staged:
+        con = staged.con
+        total_new = 0
+        total_updated = 0
 
-    # 2. Validate genome build if provided
-    if genome_build is not None and genome_build != db_genome_build:
-        raise UpdateError(
-            f"genome_build mismatch: DB has '{db_genome_build}', got '{genome_build}'"
-        )
+        # 1. Read DB manifest
+        manifest = _read_manifest(db_dir)
+        db_genome_build = manifest["genome_build"]
 
-    # 3. Refuse a database that already stores a chromosome in both layouts.
-    # Checked before ingest so an operator is not told this after hours of work.
-    mixed = storage.mixed_layout_chroms(os.path.join(db_dir, "variants"))
-    if mixed:
-        raise UpdateError(
-            "Mixed variant layout: chromosome(s) "
-            + ", ".join(mixed)
-            + " have both variants/<chrom>/ (bucketed) and variants/<chrom>.parquet. "
-            "The flat files were written by an older update-db and are invisible to "
-            "queries; adding more samples would compound the error. Run "
-            "'afquery check --db <db>' and follow the recovery procedure in the "
-            "troubleshooting guide before retrying."
-        )
+        # 2. Validate genome build if provided
+        if genome_build is not None and genome_build != db_genome_build:
+            raise UpdateError(
+                f"genome_build mismatch: DB has '{db_genome_build}', got '{genome_build}'"
+            )
 
-    # 4. Parse new manifest
-    samples_raw, techs_raw = parse_manifest(manifest_path, bed_dir)
+        # 3. Refuse a database that already stores a chromosome in both layouts.
+        # Checked before ingest so an operator is not told this after hours of work.
+        mixed = storage.mixed_layout_chroms(os.path.join(db_dir, "variants"))
+        if mixed:
+            raise UpdateError(
+                "Mixed variant layout: chromosome(s) "
+                + ", ".join(mixed)
+                + " have both variants/<chrom>/ (bucketed) and variants/<chrom>.parquet. "
+                "The flat files were written by an older update-db and are invisible to "
+                "queries; adding more samples would compound the error. Run "
+                "'afquery check --db <db>' and follow the recovery procedure in the "
+                "troubleshooting guide before retrying."
+            )
 
-    logger.info("[add-samples] Adding %d new sample(s)...", len(samples_raw))
+        # 4. Parse new manifest
+        samples_raw, techs_raw = parse_manifest(manifest_path, bed_dir)
 
-    # 5. Open connection
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    con = sqlite3.connect(db_path)
+        logger.info("[add-samples] Adding %d new sample(s)...", len(samples_raw))
 
-    total_new = 0
-    total_updated = 0
-
-    try:
         # 6. Check for duplicate sample names
         existing_names = {
             r[0] for r in con.execute("SELECT sample_name FROM samples").fetchall()
@@ -770,7 +779,6 @@ def add_samples(
 
         # 8. Handle technologies
         capture_dir = os.path.join(db_dir, "capture")
-        os.makedirs(capture_dir, exist_ok=True)
 
         existing_techs = {
             r[1]: (r[0], r[2])
@@ -801,7 +809,8 @@ def add_samples(
                 tech = Technology(
                     tech_id=tech_id, tech_name=pt.tech_name, bed_path=pt.bed_path
                 )
-                build_capture_indices([tech], capture_dir)
+                index_path = staged.path(f"capture/tech_{tech_id}.pickle")
+                build_capture_indices([tech], str(index_path.parent))
                 tech_name_to_id[pt.tech_name] = tech_id
 
         # Assign tech_ids to new samples
@@ -811,9 +820,12 @@ def add_samples(
         # Read before ingest, so an unreadable index is not found after merging variants
         padded_indices: dict[str, CaptureIndex] = {}
         for tech_id in sorted({s.tech_id for s in new_samples if s.padding_bp > 0}):
-            path = os.path.join(capture_dir, f"tech_{tech_id}.pickle")
+            name = f"capture/tech_{tech_id}.pickle"
+            path = str(staged.path(name))
+            if not os.path.exists(path):
+                path = os.path.join(db_dir, name)
             try:
-                padded_indices[path] = CaptureIndex.load(path)
+                padded_indices[name] = CaptureIndex.load(path)
             except Exception as exc:
                 raise UpdateError(f"Cannot read capture index {path}: {exc}") from exc
 
@@ -871,7 +883,7 @@ def add_samples(
             layout = storage.detect_layout(variants_dir)
             for chrom in chroms:
                 n, u = _merge_chromosome_parquet(
-                    chrom, db_dir, tmp_dir,
+                    chrom, db_dir, tmp_dir, staged, starting_id,
                     coverage_filter=coverage_filter,
                     wes_tech_bitmaps=wes_tech_bitmaps or None,
                     layout=layout,
@@ -910,25 +922,20 @@ def add_samples(
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("add_samples", ingested_at, sample_names_json, f"{len(new_samples)} samples added"),
         )
-        # Before the commit: padded samples are never visible with an index that
-        # releases ignoring their padding could open
-        for path, index in padded_indices.items():
-            index.save_for_padded_samples(path)
-        con.commit()
-
+        for name, index in padded_indices.items():
+            index.save_for_padded_samples(str(staged.path(name)))
         # sample_count is the number of samples the database holds, which is not
         # the next free id once anything has been removed.
         sample_count = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
 
-    finally:
-        con.close()
-
-    # 15. Update manifest (persist next_sample_id so future adds don't reuse IDs)
-    next_id = starting_id + len(new_samples)
-    # Resolve db_version: explicit value overrides auto-bump
-    current_version = manifest.get("db_version", "1.0")
-    new_version = db_version if db_version is not None else _bump_version(current_version)
-    _update_manifest(db_dir, sample_count, next_sample_id=next_id, db_version=new_version)
+        # 15. Update manifest (persist next_sample_id so future adds don't reuse IDs)
+        next_id = starting_id + len(new_samples)
+        # Resolve db_version: explicit value overrides auto-bump
+        current_version = manifest.get("db_version", "1.0")
+        new_version = db_version if db_version is not None else _bump_version(current_version)
+        _update_manifest(db_dir, sample_count, next_sample_id=next_id, db_version=new_version,
+                         out_path=staged.path("manifest.json"))
+        staged.commit()
 
     logger.info("[add-samples] Done. %d sample(s) added.", len(new_samples))
 
@@ -944,12 +951,11 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
     if not sample_names:
         return {"removed": [], "not_found": []}
 
-    manifest = _read_manifest(db_dir)
+    # Nothing below changes the database until staged.commit()
+    with staged_update(db_dir) as staged:
+        con = staged.con
+        manifest = _read_manifest(db_dir)
 
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    con = sqlite3.connect(db_path)
-
-    try:
         # 1. Look up sample IDs for given names
         placeholders = ",".join("?" * len(sample_names))
         rows = con.execute(
@@ -970,7 +976,7 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
         # 2-3. Clear bits from every Parquet file, in either layout
         variants_dir = os.path.join(db_dir, "variants")
         for pq_file in storage.iter_variant_parquets(variants_dir):
-            _clear_bits_from_parquet(str(pq_file), removal_ids)
+            _clear_bits_from_parquet(str(pq_file), removal_ids, staged)
             logger.debug("  [remove-samples] %s cleared", pq_file.name)
 
         # 4-5. Delete from SQLite
@@ -989,7 +995,6 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("remove_samples", event_time, removed_names_json, f"{len(found_names)} samples removed"),
         )
-        con.commit()
 
         # 7. Get new count and preserve next_sample_id for future adds
         new_count = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
@@ -998,11 +1003,10 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
         # next_sample_id should always be at least max_id + 1 (from manifest or DB)
         next_id = max(manifest.get("next_sample_id", max_id + 1), max_id + 1)
 
-    finally:
-        con.close()
-
-    # 8. Update manifest (preserve next_sample_id to prevent reuse after removal)
-    _update_manifest(db_dir, new_count, next_sample_id=next_id)
+        # 8. Update manifest (preserve next_sample_id to prevent reuse after removal)
+        _update_manifest(db_dir, new_count, next_sample_id=next_id,
+                         out_path=staged.path("manifest.json"))
+        staged.commit()
 
     logger.info("[remove-samples] Done.")
 
@@ -1021,6 +1025,19 @@ def check_database(db_dir: str) -> list[CheckResult]:
 
     def info(msg: str) -> None:
         results.append(CheckResult("info", msg))
+
+    # Check 0: no update is half applied (manifest.json is missing meanwhile)
+    try:
+        storage.check_readable(db_dir)
+    except storage.InterruptedUpdateError as e:
+        err(str(e))
+        return results
+    if os.path.exists(os.path.join(db_dir, storage.STAGING_DIR)):
+        warn(
+            f"{storage.STAGING_DIR} belongs to an update that is running or was "
+            "interrupted before changing anything. The database is not affected, and the "
+            "next update-db deletes it."
+        )
 
     # Check 1: manifest.json exists
     manifest_path = os.path.join(db_dir, "manifest.json")

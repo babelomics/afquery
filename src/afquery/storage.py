@@ -33,6 +33,33 @@ BUCKET_SIZE = 1_000_000
 PARTITIONED = "partitioned"
 FLAT = "flat"
 
+# Directories of an update in progress, see preprocess/transaction.py
+STAGING_DIR = ".update_staging"
+READY_DIR = ".update_ready"
+
+
+class InterruptedUpdateError(RuntimeError):
+    """The database cannot be read because an update of it has not finished."""
+
+
+def update_pending(db_dir: Path | str) -> bool:
+    """True while the files of a committed update are being put in place."""
+    return os.path.exists(os.path.join(db_dir, READY_DIR))
+
+
+def recovery_hint(db_dir: Path | str) -> str:
+    return f"Run 'afquery update-db --db {db_dir} --recover' to complete it."
+
+
+def check_readable(db_dir: Path | str) -> None:
+    """Raise InterruptedUpdateError if an update is half applied."""
+    if update_pending(db_dir):
+        raise InterruptedUpdateError(
+            f"An update of {db_dir} is being applied or was interrupted, and queries "
+            "would mix old and new data. If no update is running, "
+            + recovery_hint(db_dir).replace("Run", "run", 1)
+        )
+
 
 def bucket_id(pos: int) -> int:
     """Bucket owning `pos`."""
@@ -170,8 +197,3 @@ def iter_variant_parquets(variants_dir: Path | str) -> Iterator[Path]:
     yield from sorted(variants_dir.glob("*.parquet"))
     for chrom_dir in sorted(p for p in variants_dir.iterdir() if p.is_dir()):
         yield from sorted(chrom_dir.glob("bucket_*.parquet"))
-
-
-def ensure_parent(path: Path | str) -> None:
-    """Create the directory holding `path`, including a per-chromosome bucket directory."""
-    os.makedirs(os.path.dirname(str(path)), exist_ok=True)
