@@ -107,3 +107,48 @@ def test_bcf_missing_values(tmp_path):
     [a, *_] = cyvcf2.VCF(str(out))
     assert (a.INFO["AFQUERY_AN"], a.INFO["AFQUERY_N_FAIL"], a.INFO["AFQUERY_AC"]) == (0, 1, (0, 0))
     assert a.INFO["AFQUERY_AF"] == (None, None)
+
+
+FLOATS_HEADER = (
+    "##fileformat=VCFv4.2\n"
+    '##INFO=<ID=F1,Number=1,Type=Float,Description="f">\n'
+    '##INFO=<ID=FA,Number=A,Type=Float,Description="f">\n'
+    '##INFO=<ID=IN,Number=1,Type=Integer,Description="i">\n'
+    '##INFO=<ID=ST,Number=.,Type=String,Description="s">\n'
+    '##INFO=<ID=FL,Number=0,Type=Flag,Description="flag">\n'
+    "##contig=<ID=chr1>\n##contig=<ID=chrY>\n"
+    '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+    '##FORMAT=<ID=FF,Number=.,Type=Float,Description="f">\n'
+    '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="d">\n'
+    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tP\tQ\n"
+)
+FLOATS_RECORDS = (
+    "chr1\t5000\tx\tG\tA,T\t284957.47\tPASS\tF1=284957.47;FL;FA=.,0.123456789;ST=1.23456789,b;IN=123456789"
+    "\tGT:FF:DP\t0/1:0.123456789,.,1234567.9:12345678\t./.:.:.\n"
+    "chrY\t5000000\t.\tG\tA\t.\tPASS\tF1=1e-20\tGT:DP:FF\t0/1:3:7654.3215\t0/1\n"
+)
+
+
+def _values(path):
+    """Everything read from each record, except the annotations."""
+    return [
+        (v.CHROM, v.POS, v.ID, v.REF, v.ALT, v.QUAL, v.FILTER,
+         [(k, x) for k, x in v.INFO if not k.startswith("AFQUERY_")],
+         v.genotypes, str(v.format("FF").tolist()), str(v.format("DP").tolist()))
+        for v in cyvcf2.VCF(str(path))
+    ]
+
+
+def test_bcf_keeps_the_floats_of_the_input(db, tmp_path):
+    """htslib writes floats as text with 6 digits: 284957.47 would become 284957."""
+    vcf, bcf, out = tmp_path / "in.vcf", tmp_path / "in.bcf", tmp_path / "out.bcf"
+    vcf.write_text(FLOATS_HEADER + FLOATS_RECORDS)
+    reader = cyvcf2.VCF(str(vcf))
+    writer = cyvcf2.Writer(str(bcf), reader)
+    for record in reader:
+        writer.write_record(record)
+    writer.close()
+    assert _values(bcf)[0][5] == pytest.approx(284957.47, rel=1e-7)
+    for source in (bcf, vcf):
+        db.annotate_vcf(str(source), str(out), n_workers=1, ci=True)
+        assert _values(out) == _values(bcf)

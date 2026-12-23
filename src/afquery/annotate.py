@@ -148,6 +148,47 @@ def _compute_chunk_annotations(
     return result, bounds
 
 
+def _exact_floats(text: str, values) -> str:
+    """The comma-separated floats of `text`, taken from `values` at full precision.
+
+    The text marks which values are missing, and only its numbers are replaced. Nine
+    significant digits identify any single precision number.
+    """
+    return ",".join(
+        tok if tok == "." else "%.9g" % value for tok, value in zip(text.split(","), values)
+    )
+
+
+def _exact_record_line(variant, info_floats: set[str], format_floats: set[str]) -> str:
+    """VCF line of a record that loses nothing when it is parsed again.
+
+    htslib writes floats with 6 significant digits. Those of the named INFO and FORMAT
+    fields, and QUAL, are written again from their binary value.
+    """
+    cols = str(variant).rstrip("\n").split("\t")
+    if cols[5] != ".":
+        cols[5] = "%.9g" % variant.QUAL
+    if info_floats and cols[7] != ".":
+        entries = cols[7].split(";")
+        for i, entry in enumerate(entries):
+            name, _, text = entry.partition("=")
+            if name in info_floats and text:
+                value = variant.INFO.get(name)
+                values = value if isinstance(value, tuple) else (value,)
+                entries[i] = f"{name}={_exact_floats(text, values)}"
+        cols[7] = ";".join(entries)
+    names = cols[8].split(":") if len(cols) > 8 else []
+    if not format_floats.isdisjoint(names):
+        samples = [col.split(":") for col in cols[9:]]
+        for i, name in enumerate(names):
+            if name in format_floats:
+                for sample, values in zip(samples, variant.format(name)):
+                    if i < len(sample):  # trailing fields may be left out
+                        sample[i] = _exact_floats(sample[i], values)
+        cols[9:] = [":".join(sample) for sample in samples]
+    return "\t".join(cols)
+
+
 def _check_output_is_not_input(input_vcf: str, output_vcf: str) -> None:
     """Raise if both paths are the same regular file, whatever way they name it.
 
@@ -301,10 +342,17 @@ def annotate_vcf(
     # cyvcf2 can only set per-allele fields as text. That is all a VCF needs, but a BCF
     # stores the type, so its records are parsed again from their VCF line.
     is_bcf = str(output_vcf).endswith((".bcf", ".bcf.gz"))
+    # Floats of the input. Ours are set as text, with all their digits
+    info_floats, format_floats = (
+        {h["ID"] for h in vcf.header_iter()
+         if h.type == kind and h["Type"] == "Float" and not h["ID"].startswith("AFQUERY_")}
+        for kind in ("INFO", "FORMAT")
+    )
 
     def write(variant) -> None:
         if is_bcf:
-            variant = writer.variant_from_string(str(variant).rstrip("\n"))
+            variant = writer.variant_from_string(
+                _exact_record_line(variant, info_floats, format_floats))
         writer.write_record(variant)
 
     contigs: set[str] = set()
