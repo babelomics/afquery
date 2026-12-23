@@ -1,8 +1,9 @@
 import warnings
 from collections.abc import Collection
 
-from ..capture import CaptureIndex, describe_capture_problem
+from ..capture import BedError, CaptureIndex, describe_capture_problem
 from ..models import AfqueryWarning, Technology
+from .manifest import ManifestError
 
 
 def build_capture_indices(
@@ -19,7 +20,12 @@ def build_capture_indices(
         if tech.bed_path is None:
             idx = CaptureIndex.wgs()
         else:
-            idx = CaptureIndex.from_bed(tech.bed_path)
+            try:
+                idx = CaptureIndex.from_bed(tech.bed_path)
+            except BedError as exc:
+                raise ManifestError(
+                    f"Invalid BED for technology {tech.tech_name!r}: {exc}"
+                ) from exc
             problem = describe_capture_problem(idx, tech.tech_name)
             if problem is not None:
                 # warnings, not logger: this is also reached from the Python API via

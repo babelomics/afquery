@@ -1,5 +1,4 @@
 import bisect
-import io
 import itertools
 import os
 import pickle
@@ -18,12 +17,52 @@ def _is_bed_header(line: str) -> bool:
     return not fields or fields[0].startswith("#") or fields[0] in ("browser", "track")
 
 
-def _starts_with_region(line: str) -> bool:
+class BedError(ValueError):
+    """A BED file whose regions cannot be read."""
+
+
+def _bed_position(text: str) -> "int | None":
+    """Coordinate written in `text`, or None. Whole numbers such as 100.0 or 1e3 count."""
     try:
-        int(line.split()[1])
-    except (IndexError, ValueError):
-        return False
-    return True
+        value = float(text)
+        return int(value) if value.is_integer() else None
+    except ValueError:
+        return None
+
+
+def _is_column_names(line: str) -> bool:
+    """True for a line like ``chrom start end``, unlike a region with bad coordinates."""
+    names = line.split()
+    return (
+        len(names) >= 3
+        and _bed_position(names[1]) is None
+        and _bed_position(names[2]) is None
+        and normalize_chrom(names[0]) not in ALL_CHROMS
+    )
+
+
+def _read_bed_regions(bed_path: str) -> list[tuple[str, int, int]]:
+    """Regions of a BED file as (chrom, start, end). Raises BedError on a bad line."""
+    regions = []
+    first = True
+    with open(bed_path, encoding="utf-8-sig", errors="replace") as fh:
+        for number, line in enumerate(fh, 1):
+            if _is_bed_header(line):
+                continue
+            if first:
+                first = False
+                if _is_column_names(line):
+                    continue
+            # Quotes have no meaning in a BED, so the line is split as it is
+            chrom, *coords = line.rstrip("\n").split("\t")[:3]
+            start, end = map(_bed_position, coords) if len(coords) == 2 else (None, None)
+            if not chrom.strip() or start is None or end is None:
+                raise BedError(
+                    f"{bed_path}, line {number}: expected chrom, start and end separated by "
+                    f"tabs, found {line.rstrip()[:80]!r}"
+                )
+            regions.append((chrom, start, end))
+    return regions
 
 
 class CaptureIndex:
@@ -78,26 +117,18 @@ class CaptureIndex:
         """Index the regions of a BED file, empty if it has none.
 
         Comments, ``browser`` and ``track`` lines and blank lines are ignored wherever
-        they are, and so is a line of column names before the first region.
+        they are, and so is a line of column names before the first region. Any other
+        line that is not a region raises BedError.
         """
-        with open(bed_path, encoding="utf-8-sig", errors="replace") as fh:
-            lines = [line for line in fh if not _is_bed_header(line)]
-        if lines and not _starts_with_region(lines[0]):
-            del lines[0]
-        if not lines or lines[0].count("\t") < 2:
-            # No regions, or not tab-separated. The caller reports it (see describe_capture_problem)
-            return cls()
+        regions = _read_bed_regions(bed_path)
+        if not regions:
+            return cls()  # the caller reports it (see describe_capture_problem)
 
         # Slow to import and only needed to read a BED, never to query a database
         import pandas as pd
         import pyranges as pr
 
-        # Name and later columns are not used, and may differ between tracks
-        df = pd.read_csv(
-            io.StringIO("".join(lines)), sep="\t", header=None,
-            names=["Chromosome", "Start", "End"], usecols=[0, 1, 2],
-            dtype={"Chromosome": "category"},
-        )
+        df = pd.DataFrame(regions, columns=["Chromosome", "Start", "End"])
         return cls(pyranges_obj=pr.PyRanges(df))
 
     def covers(self, chrom: str, pos: int, padding_bp: int = 0) -> bool:

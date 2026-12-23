@@ -1,12 +1,15 @@
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
 from afquery.capture import (
+    BedError,
     CaptureIndex,
     describe_capture_problem,
     load_capture_indices,
 )
+from afquery.cli import cli
 from afquery.models import Technology
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -158,7 +161,6 @@ def test_from_bed_comment_only_does_not_raise(tmp_path):
     "browser position chr1:1-10\ntrack name=\"x\" description=\"y\"\n",
     "\n# a\n\n",
     "chrom\tstart\tend\n",
-    "chr1 100 200\n",     # not tab-separated
 ])
 def test_from_bed_without_regions_is_reported(tmp_path, text):
     bed = tmp_path / "kit.bed"
@@ -193,6 +195,62 @@ def test_from_bed_ignores_header_lines(tmp_path, text):
     idx = CaptureIndex.from_bed(str(bed))
     covered = [pos for pos in range(1, 1000) if idx.covers("chr1", pos)]
     assert covered == [*range(101, 201), *range(301, 401)]
+
+
+@pytest.mark.parametrize("text, number", [
+    ("chr1\tx\t200\n" + R1, 1),                  # first line
+    ("chr1\t100\tx\n" + R1, 1),
+    ("chr1\tx\ty\n" + R1, 1),                    # a chromosome is no column name
+    ("1\t100\n" + R1, 1),
+    ("# comment\n" + TRACK + "chr1\t100-200\n" + R1, 3),
+    ("chr1 100 200\n" + R1, 1),                  # not tab-separated
+    (R1 + "\n" + "chr1\t300\n", 3),              # later lines
+    (R1 + "chr1\t300\t\n", 2),
+    (R1 + "chrom\tstart\tend\n", 2),
+    (R1 + "\t300\t400\n", 2),
+    (R1 + "chr1\t1.5\t400\n", 2),
+])
+def test_from_bed_names_the_line_that_is_not_a_region(tmp_path, text, number):
+    bed = tmp_path / "kit.bed"
+    bed.write_text(text)
+    with pytest.raises(BedError, match=f"kit.bed, line {number}: "):
+        CaptureIndex.from_bed(str(bed))
+
+
+@pytest.mark.parametrize("name", ['5\' "end', '"open', 'a"b', '"closed"'])
+def test_from_bed_reads_quotes_as_text(tmp_path, name):
+    """An unpaired quote used to swallow the regions after it."""
+    bed = tmp_path / "kit.bed"
+    bed.write_text(f"chr1\t100\t200\t{name}\n{R2}chr1\t500\t600\tz\n")
+    starts, ends, _ = CaptureIndex.from_bed(str(bed))._index["chr1"]
+    assert (starts, ends) == ([100, 300, 500], [200, 400, 600])
+
+
+@pytest.mark.parametrize("first", ["chr1\t100.0\t200.0\n", "chr1\t1e2\t2e2\n", "chr1\t100 \t 200\n"])
+def test_from_bed_reads_whole_numbers_in_any_line(tmp_path, first):
+    bed = tmp_path / "kit.bed"
+    bed.write_text(first + R2 + first)
+    assert CaptureIndex.from_bed(str(bed))._index["chr1"][:2] == ([100, 100, 300], [200, 200, 400])
+
+
+def test_create_db_reports_the_bad_line(tmp_path):
+    vcf = tmp_path / "S.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n"
+        '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n"
+        "chr1\t150\t.\tA\tT\t.\tPASS\t.\tGT\t0/1\n")
+    (tmp_path / "kit.bed").write_text("chr1\tx\t200\n" + R1)
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text(
+        "sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\n"
+        f"S\tmale\tkit\t{vcf}\tP\n")
+    result = CliRunner().invoke(cli, [
+        "create-db", "--manifest", str(manifest), "--output-dir", str(tmp_path / "db"),
+        "--genome-build", "GRCh38", "--bed-dir", str(tmp_path), "--threads", "1"])
+    assert result.exit_code == 1
+    assert "Error: Invalid BED for technology 'kit'" in result.output
+    assert "kit.bed, line 1: " in result.output
 
 
 def test_from_bed_keeps_a_contig_named_like_a_header(tmp_path):

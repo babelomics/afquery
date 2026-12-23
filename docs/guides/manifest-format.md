@@ -87,6 +87,7 @@ BED files for WES capture regions must be:
 - **0-based, half-open** coordinates (standard BED format)
 - Tab-separated with at least 3 columns: `chrom`, `start`, `end`
 - With or without header lines: comments (`#`) and `browser` and `track` lines, as in Agilent files, are ignored
+- Free of other lines: one that is neither a region nor a header line (a missing or misspelled coordinate, spaces instead of tabs) stops the build with its line number. Only the first line may hold column names. Quotes are read as ordinary text
 - Chromosome names matching your VCF style (`chr1` or `1`)
 - Named `<tech_name>.bed` (exact match to the `tech_name` column in the manifest)
 
