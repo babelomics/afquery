@@ -64,6 +64,8 @@ def work(tmp_path_factory):
     ])
     # It carries nothing else, so any other call it shows was somebody else's
     _manifest(work, "next.tsv", [("n", "kit", "", [("chr2", 1900, "0/1")])])
+    # A WGS sample does not make other chromosomes be read again
+    _manifest(work, "wgs.tsv", [("n2", "WGS", "", [("chr2", 1900, "0/1")])])
     run_preprocess(str(work / "db.tsv"), str(work / "db"), "GRCh38",
                    bed_dir=str(work / "beds"), threads=1, min_covered=2)
     # A database with bits to clear, as releases before 0.9.0 could leave them
@@ -94,7 +96,8 @@ def db(work, tmp_path):
 
 
 def _add(work, db, manifest="add.tsv", **kwargs):
-    return add_samples(db, str(work / manifest), threads=1, bed_dir=str(work / "beds"), **kwargs)
+    kwargs = {"threads": 1, "bed_dir": str(work / "beds"), **kwargs}
+    return add_samples(db, str(work / manifest), **kwargs)
 
 
 def _contents(db):
@@ -228,18 +231,25 @@ def test_updates_exclude_each_other(work, db, monkeypatch):
     _add(work, db)
 
 
-def test_calls_left_by_an_older_release_are_not_inherited(work, db):
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize("chrom", ["chr1", "chr2"])    # wgs.tsv only touches chr2
+def test_calls_left_by_an_older_release_are_not_inherited(work, db, monkeypatch, chrom, parallel):
+    if parallel:
+        monkeypatch.setattr(update, "_PARALLEL_SCAN_BYTES", 0)
     # What 0.8.0 left when killed between merging and registering the samples
     next_id = len(Database(db).list_samples())
-    _set_bit(storage.bucket_path(Path(db, "variants"), "chr2", 0), next_id)
+    _set_bit(storage.bucket_path(Path(db, "variants"), chrom, 0), next_id)
     before = _contents(db)
     with pytest.raises(UpdateError, match="--compact"):
-        _add(work, db, "next.tsv")
+        _add(work, db, "wgs.tsv", threads=2)
     assert _contents(db) == before
     Database(db).compact()
-    _add(work, db, "next.tsv")
-    r = Database(db).query("chr2", 1700)[0]
-    assert (r.AC, r.N_HET) == (1, 1)
+    _add(work, db, "wgs.tsv")
+    calls = [(c, r.variant.pos) for c in ("chr1", "chr2")
+             for r in Database(db).query_region(c, 1, 3_000_000)
+             if any(s.sample_name == "n2" and s.genotype != "no_coverage"
+                    for s in Database(db).variant_info(c, r.variant.pos))]
+    assert calls == [("chr2", 1900)]
 
 
 def test_opening_a_database_during_an_update(work, db, monkeypatch):

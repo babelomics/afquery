@@ -191,7 +191,7 @@ Some consequences:
 - Programs that keep a `Database` object open must open it again after an update made by another process.
 
 !!! warning "Updates interrupted with 0.8.0 or earlier"
-    Those releases could leave calls of samples that were never registered, and the next samples added inherited them. If an update with them was interrupted, run `afquery update-db --db ./db/ --compact` **before** adding samples. If samples were already added afterwards, create the database again.
+    Those releases could leave calls of samples that were never registered, and the next samples added inherited them. `--add-samples` now looks for such calls in the whole database first, and refuses to continue until `afquery update-db --db ./db/ --compact` removes them. If samples were already added afterwards with an older release, create the database again.
 
 ---
 

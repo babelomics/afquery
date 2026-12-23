@@ -7,10 +7,12 @@ import sqlite3
 import tempfile
 import time
 import warnings
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from pyroaring import BitMap
 
@@ -26,6 +28,8 @@ from .regions import build_capture_indices
 from .transaction import StagedUpdate, UpdateError, exclusive_access, recover_update, staged_update
 
 logger = logging.getLogger(__name__)
+
+_PARALLEL_SCAN_BYTES = 50_000_000
 
 
 @dataclass
@@ -166,6 +170,42 @@ def _regenerate_precomputed_bitmaps(con: sqlite3.Connection) -> None:
         )
 
 
+def _stored_sample_ids(parquet_file: str | os.PathLike) -> BitMap:
+    """Every sample_id with a bit in any bitmap of a Parquet file."""
+    file = pq.ParquetFile(parquet_file)
+    ids = BitMap()
+    for name in file.schema_arrow.names:
+        if name.endswith("_bitmap"):
+            # Most rows repeat a bitmap of one sample or none, so far fewer are decoded
+            values = pc.unique(file.read([name], use_threads=False)[name])
+            ids = BitMap.union(ids, *(deserialize(b) for b in values.to_pylist() if b))
+    return ids
+
+
+def _refuse_unregistered_calls(db_dir: str, first_new_id: int, threads: int) -> None:
+    """Raise UpdateError if any stored call has a sample_id not assigned yet.
+
+    Releases up to 0.8.0 left them when an update was interrupted, and the samples about
+    to be added would inherit them. The whole database is read, not only the files that
+    the new samples touch: the calls can be anywhere. It takes about a tenth of the time
+    of merging into the same files.
+    """
+    files = [str(p) for p in storage.iter_variant_parquets(os.path.join(db_dir, "variants"))]
+    # Starting the processes takes longer than reading a small database
+    if threads > 1 and sum(map(os.path.getsize, files)) > _PARALLEL_SCAN_BYTES:
+        with ProcessPoolExecutor(min(threads, len(files))) as pool:
+            stored = list(pool.map(_stored_sample_ids, files))
+    else:
+        stored = [_stored_sample_ids(f) for f in files]
+    for path, ids in zip(files, stored):
+        if ids and ids.max() >= first_new_id:
+            raise UpdateError(
+                f"{path} holds calls of samples that are not in the database, left by an "
+                "update that an older release did not finish. Remove them with "
+                f"'afquery update-db --db {db_dir} --compact' and add the samples again."
+            )
+
+
 def _merge_rows_into_file(
     out_path: str,
     new_rows: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]],
@@ -174,16 +214,11 @@ def _merge_rows_into_file(
     wes_tech_bitmaps: dict[int, BitMap] | None,
     row_group_size: int,
     staged: StagedUpdate,
-    first_new_id: int,
 ) -> tuple[int, int]:
     """Merge pre-aggregated rows into one Parquet file, staging its new version.
 
     `out_path` is a flat per-chromosome file or a single bucket; the read, merge,
     Phase 2 recompute, sort and write are identical either way.
-
-    A stored bit from `first_new_id` on belongs to nobody. Releases up to 0.8.0 left
-    them when an update was interrupted, and merging would hand those calls to the
-    samples being added, so it raises UpdateError.
 
     `new_rows` may be empty. That is the recompute-only call used for buckets of
     an affected chromosome that received no new data but whose filtered_bitmap
@@ -214,14 +249,7 @@ def _merge_rows_into_file(
             else:
                 filt_bm = BitMap()
                 qp_bm = BitMap()
-            bitmaps = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
-            if any(bm and bm.max() >= first_new_id for bm in bitmaps):
-                raise UpdateError(
-                    f"{out_path} holds calls of samples that are not in the database, "
-                    "left by an update that an older release did not finish. Remove them "
-                    "with 'afquery update-db --compact' and add the samples again."
-                )
-            existing[(pos, ref, alt)] = bitmaps
+            existing[(pos, ref, alt)] = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
 
     dirty = bool(new_rows)
     new_variants = 0
@@ -284,7 +312,6 @@ def _merge_chromosome_parquet(
     db_dir: str,
     update_tmp_dir: str,
     staged: StagedUpdate,
-    first_new_id: int,
     row_group_size: int = 100_000,
     coverage_filter: dict | None = None,
     wes_tech_bitmaps: dict[int, BitMap] | None = None,
@@ -400,7 +427,7 @@ def _merge_chromosome_parquet(
     if chrom_fmt == storage.FLAT:
         return _merge_rows_into_file(
             str(storage.flat_path(variants_dir, chrom)), prepared,
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged, first_new_id,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
         )
 
     by_bucket: dict[int, list] = {}
@@ -418,7 +445,7 @@ def _merge_chromosome_parquet(
     for bid in sorted(target_ids):
         n, u = _merge_rows_into_file(
             str(storage.bucket_path(variants_dir, chrom, bid)), by_bucket.get(bid, []),
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged, first_new_id,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
         )
         total_new += n
         total_updated += u
@@ -767,6 +794,7 @@ def add_samples(
         manifest_next = manifest.get("next_sample_id")
         db_next = _get_next_sample_id(con)
         starting_id = max(manifest_next if manifest_next is not None else 0, db_next)
+        _refuse_unregistered_calls(db_dir, starting_id, effective_threads)
         new_samples = [
             Sample(
                 sample_id=starting_id + i,
@@ -890,7 +918,7 @@ def add_samples(
             layout = storage.detect_layout(variants_dir)
             for chrom in chroms:
                 n, u = _merge_chromosome_parquet(
-                    chrom, db_dir, work_dir, staged, starting_id,
+                    chrom, db_dir, work_dir, staged,
                     coverage_filter=coverage_filter,
                     wes_tech_bitmaps=wes_tech_bitmaps or None,
                     layout=layout,
