@@ -44,7 +44,7 @@ A sample that passes all query filters (sex, phenotype, technology), has coverag
 
 ## FAF95 (Filtering Allele Frequency)
 
-The highest allele frequency that the observed AC rules out as too low at 95 % confidence; `0` if AC ≤ 1. Computed over the queried samples, not per population as the gnomAD grpmax FAF.
+A one-sided lower bound of AF: with 95 % confidence the true frequency is at least this value. If it is above a benign threshold, sampling error does not explain why the variant looks common. `0` if AC ≤ 1. Computed over the queried samples, not per population as the gnomAD grpmax FAF.
 
 ---
 
