@@ -48,6 +48,7 @@ class Sample:
     sample_name: str
     sex: str            # 'male' | 'female'
     tech_id: int
+    padding_bp: int = 0  # bases added to each side of the capture regions for this sample
 
 
 @dataclass

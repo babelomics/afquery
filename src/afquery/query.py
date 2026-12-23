@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from bisect import bisect_left
 import warnings
 from pathlib import Path
 from typing import NamedTuple
@@ -9,7 +10,9 @@ from pyroaring import BitMap
 
 from . import storage
 from .bitmaps import deserialize
-from .capture import CaptureIndex, describe_capture_problem, load_capture_indices
+from .capture import (
+    CaptureIndex, describe_capture_problem, load_capture_indices, load_sample_padding,
+)
 from .constants import normalize_chrom, ALL_CHROMS, CHROM_ORDER
 from .models import AfqueryWarning, QueryParams, QueryResult, SampleCarrier, VariantKey, Sample, Technology, SampleFilter
 from .ploidy import classify_carriers, is_par, split_ploidy
@@ -87,8 +90,9 @@ class QueryEngine:
             self._bitmaps.setdefault(btype, {})[bkey] = deserialize(bytes(bdata))
 
         # Load samples and technologies
+        padding = load_sample_padding(con)
         samples = [
-            Sample(r[0], r[1], r[2], r[3])
+            Sample(r[0], r[1], r[2], r[3], padding.get(r[0], 0))
             for r in con.execute(
                 "SELECT sample_id, sample_name, sex, tech_id FROM samples"
             ).fetchall()
@@ -150,6 +154,28 @@ class QueryEngine:
             for tech_id, capture_idx in self._capture.items()
             if not capture_idx.is_always_covered
         }
+
+        # Per targeted technology: its distinct sample paddings in ascending order and,
+        # for each, the samples with at least that padding. If a position is covered
+        # with some padding it is also covered with any larger one, so the smallest
+        # that covers it selects all its eligible samples at once.
+        by_padding: dict[int, dict[int, BitMap]] = {}
+        for sample in samples:
+            if sample.padding_bp > 0:
+                by_padding.setdefault(sample.tech_id, {}).setdefault(
+                    sample.padding_bp, BitMap()).add(sample.sample_id)
+        self._padding_levels: list[tuple[CaptureIndex, list[int], list[BitMap]]] = []
+        for tech_id, capture_idx in self._targeted_capture.items():
+            groups = by_padding.get(tech_id, {})
+            unpadded = self._tech_bitmaps.get(str(tech_id), BitMap()) - BitMap.union(
+                BitMap(), *groups.values())
+            if unpadded or not groups:
+                groups[0] = unpadded
+            paddings = sorted(groups)
+            at_least = [groups[p] for p in paddings]
+            for i in range(len(at_least) - 2, -1, -1):
+                at_least[i] = at_least[i] | at_least[i + 1]
+            self._padding_levels.append((capture_idx, paddings, at_least))
 
         # Cache parquet glob patterns per chrom (avoids filesystem scan on every query)
         self._glob_cache: dict[str, str | None] = {}
@@ -495,9 +521,14 @@ class QueryEngine:
         coordinates, and split_ploidy gives no allele to anyone there.
         """
         covered = BitMap(self._covered_all_bm)  # start with WGS samples (always covered)
-        for tech_id, capture_idx in self._targeted_capture.items():
-            if capture_idx.covers(chrom, pos):
-                covered |= self._tech_bitmaps.get(str(tech_id), BitMap())
+        for capture_idx, paddings, at_least in self._padding_levels:
+            if len(paddings) == 1:
+                level = 0 if capture_idx.covers(chrom, pos, paddings[0]) else 1
+            else:
+                level = bisect_left(
+                    paddings, True, key=lambda p: capture_idx.covers(chrom, pos, p))
+            if level < len(paddings):
+                covered |= at_least[level]
         eligible = sample_bitmap & covered
 
         # A sample with no allele at this position is not eligible at it. The

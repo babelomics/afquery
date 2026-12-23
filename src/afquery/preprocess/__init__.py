@@ -14,7 +14,7 @@ from .build import build_all_parquets, consolidate_temp_files
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
-from .update import add_samples, remove_samples, check_database, UpdateError, CheckResult
+from .update import store_sample_padding, add_samples, remove_samples, check_database, UpdateError, CheckResult
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,7 @@ def run_preprocess(
             sample_name=ps.sample_name,
             sex=ps.sex,
             tech_id=tech_name_to_id[ps.tech_name],
+            padding_bp=ps.padding_bp,
         )
         for idx, ps in enumerate(samples_raw)
     ]
@@ -108,7 +109,10 @@ def run_preprocess(
 
     logger.debug("[preprocess] Building capture indices...")
     capture_dir = os.path.join(output_dir, "capture")
-    build_capture_indices(technologies, capture_dir)
+    build_capture_indices(
+        technologies, capture_dir,
+        padded_tech_ids={s.tech_id for s in samples if s.padding_bp > 0},
+    )
 
     success = False
     try:
@@ -245,6 +249,7 @@ def _write_sqlite(
         [(s.sample_id, s.sample_name, s.sex, s.tech_id, paths[i], ingested_at)
          for i, s in enumerate(samples)],
     )
+    store_sample_padding(con, samples)
     con.executemany(
         "INSERT INTO technologies VALUES (?, ?, ?)",
         [(t.tech_id, t.tech_name, t.bed_path) for t in technologies],

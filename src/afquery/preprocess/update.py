@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import time
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -15,8 +16,9 @@ from pyroaring import BitMap
 
 from .. import storage
 from ..bitmaps import deserialize, serialize, build_phenotype_bitmaps, build_sex_bitmaps, build_tech_bitmaps
+from ..capture import CaptureIndex, has_sample_padding, load_sample_padding
 from ..constants import VALID_GENOME_BUILDS
-from ..models import Sample, Technology
+from ..models import AfqueryWarning, Sample, Technology
 from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_temp_files
 from .ingest import ingest_all
 from .manifest import parse_manifest
@@ -84,6 +86,50 @@ def _get_next_sample_id(con: sqlite3.Connection) -> int:
 def _get_next_tech_id(con: sqlite3.Connection) -> int:
     row = con.execute("SELECT MAX(tech_id) FROM technologies").fetchone()
     return 0 if row[0] is None else row[0] + 1
+
+
+def store_sample_padding(con: sqlite3.Connection, samples: list[Sample]) -> None:
+    """Record the padding of samples already inserted.
+
+    The column is added only for the first padded sample, so a database that does not
+    use padding keeps the schema older releases know.
+    """
+    padded = [(s.padding_bp, s.sample_id) for s in samples if s.padding_bp > 0]
+    if not padded:
+        return
+    if not has_sample_padding(con):
+        # sqlite3 opens no transaction for DDL on its own. Without one the new column
+        # would survive the rollback of an update that fails later.
+        if not con.in_transaction:
+            con.execute("BEGIN")
+        con.execute("ALTER TABLE samples ADD COLUMN padding_bp INTEGER NOT NULL DEFAULT 0")
+    con.executemany("UPDATE samples SET padding_bp = ? WHERE sample_id = ?", padded)
+
+
+def _warn_if_bed_differs(bed_path: str, tech_name: str, index_path: str) -> None:
+    """Warn if a BED has other regions than those stored for its technology.
+
+    The stored regions always win. They are compared, rather than the paths, because
+    the registered BED may since have been moved or edited in place.
+    """
+    try:
+        same = CaptureIndex.load(index_path).same_regions(CaptureIndex.from_bed(bed_path))
+    except Exception as exc:
+        # The BED of an existing technology is not used, so it cannot fail the update
+        warnings.warn(
+            f"Could not compare {bed_path} with the capture regions stored for technology "
+            f"{tech_name!r} ({type(exc).__name__}: {exc}). The stored regions are kept.",
+            AfqueryWarning, stacklevel=3,
+        )
+        return
+    if not same:
+        warnings.warn(
+            f"{bed_path} differs from the capture regions stored for technology "
+            f"{tech_name!r}. The BED is ignored and the stored regions also apply to "
+            "the new samples. If they were captured with other regions, add them under a "
+            "new tech_name.",
+            AfqueryWarning, stacklevel=3,
+        )
 
 
 def _regenerate_precomputed_bitmaps(con: sqlite3.Connection) -> None:
@@ -648,7 +694,12 @@ def add_samples(
     genome_build: str | None = None,
     db_version: str | None = None,
 ) -> dict:
-    """Add new samples to the database without full rebuild."""
+    """Add new samples to the database without full rebuild.
+
+    A technology already in the database keeps its capture regions; a BED with other
+    regions only causes a warning. The new samples may have any ``padding_bp``, and
+    those already stored keep theirs.
+    """
     # Resolve threads: None → all available CPU cores
     effective_threads = max(1, os.cpu_count() or 1) if threads is None else max(1, threads)
 
@@ -712,6 +763,7 @@ def add_samples(
                 sample_name=ps.sample_name,
                 sex=ps.sex,
                 tech_id=-1,  # filled below
+                padding_bp=ps.padding_bp,
             )
             for i, ps in enumerate(samples_raw)
         ]
@@ -732,7 +784,13 @@ def add_samples(
 
         for pt in techs_raw:
             if pt.tech_name in existing_techs:
-                tech_name_to_id[pt.tech_name] = existing_techs[pt.tech_name][0]
+                tech_id = existing_techs[pt.tech_name][0]
+                tech_name_to_id[pt.tech_name] = tech_id
+                if pt.bed_path is not None:
+                    _warn_if_bed_differs(
+                        pt.bed_path, pt.tech_name,
+                        os.path.join(capture_dir, f"tech_{tech_id}.pickle"),
+                    )
             else:
                 tech_id = next_tech_id
                 next_tech_id += 1
@@ -749,6 +807,15 @@ def add_samples(
         # Assign tech_ids to new samples
         for i, ps in enumerate(samples_raw):
             new_samples[i].tech_id = tech_name_to_id[ps.tech_name]
+
+        # Read before ingest, so an unreadable index is not found after merging variants
+        padded_indices: dict[str, CaptureIndex] = {}
+        for tech_id in sorted({s.tech_id for s in new_samples if s.padding_bp > 0}):
+            path = os.path.join(capture_dir, f"tech_{tech_id}.pickle")
+            try:
+                padded_indices[path] = CaptureIndex.load(path)
+            except Exception as exc:
+                raise UpdateError(f"Cannot read capture index {path}: {exc}") from exc
 
         vcf_paths = [ps.vcf_path for ps in samples_raw]
 
@@ -825,6 +892,7 @@ def add_samples(
             [(s.sample_id, s.sample_name, s.sex, s.tech_id, vcf_paths[i], ingested_at)
              for i, s in enumerate(new_samples)],
         )
+        store_sample_padding(con, new_samples)
         sample_phenotype_pairs = [
             (starting_id + i, code)
             for i, ps in enumerate(samples_raw)
@@ -842,6 +910,10 @@ def add_samples(
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("add_samples", ingested_at, sample_names_json, f"{len(new_samples)} samples added"),
         )
+        # Before the commit: padded samples are never visible with an index that
+        # releases ignoring their padding could open
+        for path, index in padded_indices.items():
+            index.save_for_padded_samples(path)
         con.commit()
 
         # sample_count is the number of samples the database holds, which is not
@@ -1001,6 +1073,7 @@ def check_database(db_dir: str) -> list[CheckResult]:
         return results
 
     n_techs = 0
+    n_padded = 0
     max_sample_id = -1
 
     try:
@@ -1017,6 +1090,7 @@ def check_database(db_dir: str) -> list[CheckResult]:
             r[0] for r in con.execute("SELECT tech_id FROM technologies").fetchall()
         ]
         n_techs = len(tech_ids)
+        n_padded = len(load_sample_padding(con))
         capture_dir = os.path.join(db_dir, "capture")
         for tech_id in tech_ids:
             pickle_path = os.path.join(capture_dir, f"tech_{tech_id}.pickle")
@@ -1112,5 +1186,7 @@ def check_database(db_dir: str) -> list[CheckResult]:
         f"chroms={n_chroms}, "
         f"techs={n_techs}"
     )
+    if n_padded:
+        info(f"{n_padded} sample(s) with padded capture regions (padding_bp > 0)")
 
     return results
