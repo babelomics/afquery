@@ -119,7 +119,7 @@ Query performance for a typical 50K-sample cohort (see [Benchmarking](benchmarki
 
 AFQuery opens a **fresh DuckDB connection per query call** and closes it before return. This is intentional for thread safety — connections are not reused. If you are calling `db.query()` in a tight loop, the per-connection overhead (~5 ms) may become significant.
 
-A point query uses one DuckDB thread. Region and batch queries, which may read many files, use up to 8. The number does not depend on the cores of the machine.
+A point query uses one DuckDB thread. Region and batch queries, which may read many files, use up to 8.
 
 For high-throughput batch workloads, use `db.query_batch()` or `db.query_region()` to amortize connection overhead over many variants.
 
