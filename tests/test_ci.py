@@ -18,17 +18,24 @@ from click.testing import CliRunner
 
 from afquery import Database
 from afquery.cli import cli
+from afquery.intervals import frequency_bounds
 
-from test_exclude_no_coverage import (
-    A, B, ELSEWHERE, KIT_BED, _annotate, _call, _per_alt, _query_modes,
-)
+from test_exclude_no_coverage import _annotate, _per_alt, _query_modes
 from test_variant_info import _build_db
 
 pytestmark = pytest.mark.filterwarnings("ignore::afquery.models.AfqueryWarning")
 
+A, B = ("chr1", 5000, "G", "A"), ("chr1", 5000, "G", "T")
+ELSEWHERE = ("chr1", 100, "C", "G", "0/1")
+KIT_BED = {"KIT": "chr1\t0\t6000\n"}
+
 BOUNDS = ("AF_CI_LOW", "AF_CI_HIGH", "FAF95")
 INFO = tuple(f"AFQUERY_{name}" for name in BOUNDS)
 NONE = (None, None, None)
+
+
+def _call(key, gt, flt="PASS"):
+    return (*key, gt, flt)
 
 
 # ---------------------------------------------------------------------------
@@ -187,14 +194,9 @@ def test_no_called_alleles(db, tmp_path):
     _check(r, 0, 20)
 
 
-def test_repeated_record_does_not_abort(tmp_path):
-    """A record repeated with two genotypes counts twice: AC=3 for two alleles."""
-    bad = _build_db(tmp_path, [("S0", "female", "WGS", [_call(A, "0/1"), _call(A, "1/1")])])
-    [r] = bad.query("chr1", 5000, ci=True)
-    assert r.AC > r.AN
-    assert _bounds(r) == NONE
-    [v], _ = _annotate(bad, tmp_path, [("chr1", 5000, "G", ["A"])], ci=True)
-    assert [v.INFO.get(f) for f in INFO] == [None] * 3
+def test_more_copies_than_alleles_has_no_bounds():
+    """Databases built before repeated records were checked can hold AC > AN."""
+    assert frequency_bounds(3, 2) == NONE
 
 
 # ---------------------------------------------------------------------------
