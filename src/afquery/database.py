@@ -452,21 +452,17 @@ class Database:
         """Set the db_version label in manifest.json atomically."""
         import os
         from datetime import datetime, timezone
+        from .preprocess.transaction import exclusive_access
         manifest_path = self._path / "manifest.json"
-        try:
+        with exclusive_access(self._path) as con:
             manifest = json.loads(manifest_path.read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            manifest = {}
-        old_version = manifest.get("db_version", "unknown")
-        manifest["db_version"] = version
-        tmp_path = str(manifest_path) + ".tmp"
-        with open(tmp_path, "w") as f:
-            json.dump(manifest, f, indent=2)
-        os.replace(tmp_path, str(manifest_path))
-        self._reload()
-        # Log to changelog
-        con = sqlite3.connect(str(self._path / "metadata.sqlite"))
-        try:
+            old_version = manifest.get("db_version", "unknown")
+            manifest["db_version"] = version
+            tmp_path = str(manifest_path) + ".tmp"
+            with open(tmp_path, "w") as f:
+                json.dump(manifest, f, indent=2)
+            os.replace(tmp_path, str(manifest_path))
+            # Log to changelog
             con.execute(
                 "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
                 (
@@ -477,8 +473,7 @@ class Database:
                 ),
             )
             con.commit()
-        finally:
-            con.close()
+        self._reload()
 
     def get_all_phenotypes(self) -> list[str]:
         """Return all available phenotype codes in the database."""

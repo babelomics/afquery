@@ -81,6 +81,16 @@ AFQuery requires DuckDB to use Parquet for all temporary files. Arrow IPC is not
 
 ---
 
+## "An update of ... is being applied or was interrupted"
+
+**Symptom:** Every command that reads the database fails with this message.
+
+**Cause:** An `update-db` was stopped while it was putting its files in place. Until that ends, the files on disk belong to two different versions of the database.
+
+**Fix:** If no `update-db` is running, complete it with `afquery update-db --db ./db/ --recover`. See [Interrupted Updates](guides/update-database.md#interrupted-updates).
+
+---
+
 ## Compact Takes a Long Time
 
 **Symptom:** `afquery update-db --compact` runs for many minutes or hours.

@@ -186,7 +186,7 @@ Add samples, remove samples, update sample metadata, or compact the database.
 afquery update-db [OPTIONS]
 ```
 
-At least one of `--remove-samples`, `--add-samples`, `--compact`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact.
+At least one of `--remove-samples`, `--add-samples`, `--compact`, `--recover`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact. Each one is applied completely or not at all. See [Interrupted Updates](../guides/update-database.md#interrupted-updates).
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
@@ -194,13 +194,14 @@ At least one of `--remove-samples`, `--add-samples`, `--compact`, `--update-samp
 | `--remove-samples` | TEXT | None | Sample name(s) to remove. Repeatable; comma-separated or multiple flags. |
 | `--add-samples` | PATH | None | Manifest TSV of new samples to add. Repeatable for multiple manifests. It may have a [`padding_bp`](../guides/update-database.md#padding-of-new-samples) column. |
 | `--compact` | flag | False | Remove dead bits from removed samples to reclaim disk space |
+| `--recover` | flag | False | Complete an update that was interrupted while its files were being put in place. Any other update does it too. |
 | `--update-sample` | TEXT | None | Sample name to update (single-sample metadata mode). Requires `--set-sex` and/or `--set-phenotype`. |
 | `--set-sex` | TEXT | None | New sex for `--update-sample`. Options: `male`, `female`. |
 | `--set-phenotype` | TEXT | None | New phenotype codes (comma-separated) for `--update-sample`. Replaces all current codes. |
 | `--update-samples-file` | PATH | None | TSV file for batch metadata update. Header: `sample_name`, `field`, `new_value`. Mutually exclusive with `--update-sample`. |
 | `--operator-note` | TEXT | None | Free-text note appended to each changelog entry for this metadata update. |
 | `--threads` | INTEGER | all CPUs | Number of worker threads for parallel processing |
-| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files |
+| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files. Created if it does not exist. |
 | `--bed-dir` | TEXT | None | Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning. |
 | `--db-version` | TEXT | auto-increment | New version label after update |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |

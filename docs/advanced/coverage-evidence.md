@@ -200,6 +200,27 @@ No male `wes_v1` sample carries the variant, so that technology is dropped from 
 
 ---
 
+## Which samples are counted
+
+The criteria do not count the same samples of a technology:
+
+| Criterion | Counts carriers among |
+|-----------|-----------------------|
+| `--min-pass`, `--min-observed`, `--min-quality-evidence` | the samples that are **eligible at the position**: selected by the filters and covered there |
+| `--min-covered` | **every sample** of the technology in the database |
+
+Without padding, every sample of a kit is covered at the same positions. Then the only difference is the filters: `--min-pass 2` can fail for `--sex male` and hold for the whole cohort, while `--min-covered` gives one verdict for all queries.
+
+Different [`padding_bp`](../guides/manifest-format.md#padding-capture-regions) values in one kit add a difference in the flanks, where only the samples with enough margin are eligible. Suppose a kit has 100 samples, 10 of them with `padding_bp=100`, and a position 50 bp outside its regions:
+
+- Only the 10 padded samples count in AN. The other 90 are not covered there, whatever the criteria.
+- `--min-pass 2` needs 2 PASS carriers **among those 10**. A threshold that is easy to meet inside the regions is much stricter in the flanks, so more samples move to `N_NO_COVERAGE`.
+- `--min-covered 2` also counts quality-passing carriers among the 90 unpadded samples. Callers often report variants outside the capture regions, so those calls can validate the position for the 10 padded samples, although the carriers themselves count in neither AC nor AN.
+
+In both cases one batch is evidence for another: the criteria are evaluated per technology, not per `padding_bp` value. If a batch should be judged on its own calls, register it under its own `tech_name`.
+
+---
+
 ## Choosing thresholds
 
 Three concrete profiles, ordered from cheapest to strictest:

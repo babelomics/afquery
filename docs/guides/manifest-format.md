@@ -131,7 +131,7 @@ Rules:
   ```
   Error: Line 2: padding_bp 10 is not valid for 'wgs', which has no capture regions; leave it empty or use 0
   ```
-- The column name must be exactly `padding_bp`.
+- The column name must be exactly `padding_bp`. A similar one, such as `padding`, is ignored with a warning.
 - The stored capture regions are those of the BED. The margin is applied when querying.
 
 !!! warning "Older releases"

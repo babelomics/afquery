@@ -162,6 +162,28 @@ def test_manifest_rejects_misnamed_or_repeated_column(work, header):
         _paddings(work, [("a", "kit")], ["10"], header=header)
 
 
+def test_manifest_with_byte_order_mark(work):
+    path = Path(work.manifest([("a", "kit")], ["10"]))
+    header, row = (line.split("\t") for line in path.read_text().splitlines())
+    # Last column first: the mark would hide the name of an optional column
+    lines = ["\t".join([cells[-1], *cells[:-1]]) for cells in (header, row)]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
+    samples, _ = parse_manifest(str(path), str(work.beds))
+    assert samples[0].padding_bp == 10
+
+
+@pytest.mark.parametrize("header", ["padding", "Padding (bp)", "pad_bp", "padding-bp"])
+def test_manifest_warns_about_a_similar_column(work, header):
+    with pytest.warns(AfqueryWarning, match="is not recognised and is ignored.*'padding_bp'"):
+        assert _paddings(work, [("a", "kit")], ["10"], header=header) == [0]
+
+
+def test_manifest_does_not_warn_about_other_columns(work):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _paddings(work, [("a", "kit")], ["x"], header="batch") == [0]
+
+
 # ---------------------------------------------------------------------------
 # CaptureIndex.covers with padding
 # ---------------------------------------------------------------------------
@@ -426,6 +448,20 @@ def test_coverage_criteria_stay_per_technology(work):
     assert (r.N_NO_COVERAGE, r.N_HOM_REF, r.n_samples_eligible) == (1, 2, 5)
     r = db.query("chr1", 1500, min_pass=2)[0]
     assert (r.N_NO_COVERAGE, r.N_HOM_REF) == (3, 0)
+
+
+def test_min_covered_counts_the_whole_kit_in_the_flanks(work):
+    """Unlike --min-pass, which counts the samples eligible at the position."""
+    rows = [("w", "WGS"), ("a", "kit"), ("b", "kit"), ("c", "kit")]
+    flank = [("chr1", 950, "0/1")]
+    calls = {"w": flank, "a": flank, "b": flank}    # a and b are not covered there
+    manifest = work.manifest(rows, ["", "", "", "100"], calls=calls)
+    r = Database(work.create(manifest, min_covered=2)).query("chr1", 950)[0]
+    assert (r.AC, r.AN, r.N_HOM_REF, r.N_NO_COVERAGE) == (1, 4, 1, 0)
+    r = Database(work.create(manifest, name="db3", min_covered=3)).query("chr1", 950)[0]
+    assert (r.AC, r.AN, r.N_HOM_REF, r.N_NO_COVERAGE) == (1, 4, 0, 1)
+    r = Database(work.create(manifest, name="plain")).query("chr1", 950, min_pass=1)[0]
+    assert (r.AC, r.AN, r.N_HOM_REF, r.N_NO_COVERAGE) == (1, 4, 0, 1)
 
 
 # ---------------------------------------------------------------------------

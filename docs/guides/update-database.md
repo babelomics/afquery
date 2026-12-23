@@ -171,6 +171,30 @@ Operations execute in this order: remove → add → compact.
 
 ---
 
+## Interrupted Updates
+
+Each operation is applied completely or not at all, even if the process is killed or the disk fills up. `--add-samples` and `--remove-samples` write the new files to `.update_staging` inside the database, and put them in place at the end.
+
+| Interrupted | Database | What to do |
+|-------------|----------|------------|
+| While preparing the files | Unchanged. Queries keep working. | Run the same command again. |
+| While putting the files in place | Queries, `info` and `check` fail with a message that asks for `--recover`. | Complete the update: `afquery update-db --db ./db/ --recover` |
+| During `--compact` | Gives the same answers. | Run `--compact` again. |
+
+After `--recover` the update is done, so do not repeat it. Any other `update-db` operation also completes it first.
+
+Some consequences:
+
+- The database directory needs free space for a second copy of the Parquet files that change. In the worst case (`--remove-samples`, or adding BED-based samples to a database built with `--min-covered`) that is all of `variants/`.
+- Only one update can run at a time. A second one fails with `Another update is running`.
+- Each operation of a combined command, and each manifest, is a separate update. If the second one fails, the first stays applied.
+- Programs that keep a `Database` object open must open it again after an update made by another process.
+
+!!! warning "Updates interrupted with 0.8.0 or earlier"
+    Those releases could leave calls of samples that were never registered, and the next samples added inherited them. If an update with them was interrupted, run `afquery update-db --db ./db/ --compact` **before** adding samples. If samples were already added afterwards, create the database again.
+
+---
+
 ## Database Version
 
 By default, the version label auto-increments (e.g., `1.0` → `2.0`). Set a custom version:

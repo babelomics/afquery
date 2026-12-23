@@ -1,5 +1,8 @@
 import os
+import warnings
 from dataclasses import dataclass, field
+
+from ..models import AfqueryWarning
 
 
 @dataclass
@@ -55,7 +58,9 @@ def parse_manifest(
     """
     manifest_dir = os.path.dirname(os.path.abspath(manifest_path))
 
-    with open(manifest_path) as f:
+    # utf-8-sig drops the byte order mark that spreadsheets write. Kept, it would become
+    # part of the first column name.
+    with open(manifest_path, encoding="utf-8-sig") as f:
         lines = f.read().splitlines()
 
     if not lines:
@@ -74,6 +79,14 @@ def parse_manifest(
             "The optional padding column must appear once, named exactly 'padding_bp' "
             f"(found: {', '.join(repr(col) for col in padding_cols)})"
         )
+
+    for col in header:
+        if col != "padding_bp" and "pad" in col.lower():
+            warnings.warn(
+                f"Manifest column {col!r} is not recognised and is ignored. The column for "
+                "sample padding is named 'padding_bp'.",
+                AfqueryWarning, stacklevel=2,
+            )
 
     col_idx = {col: i for i, col in enumerate(header)}
 
