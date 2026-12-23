@@ -18,8 +18,44 @@ This page explains what each field in AFQuery output means and how to interpret 
 | **N_HOM_REF** | int | Number of eligible samples carrying only the reference allele (GT=0/0, or GT=0 where haploid — for a male on chrX non-PAR or chrY that is hemizygous for the reference, and on chrM a non-carrier). Samples carrying another ALT allele at the same position are not counted (see [Multi-allelic sites](#multi-allelic-sites)). |
 | **n_eligible** | int | Number of eligible samples — those passing the sex/phenotype/tech filters, covered at this position, and carrying at least one copy of the locus (females are not eligible on chrY, and nobody is in the chrY PARs) |
 | **N_FAIL** | int | Number of eligible samples with a failed call for any allele at this position — a call with FILTER≠PASS, or a genotype inconsistent with the sample's ploidy such as `0/1` in a male on chrX non-PAR — the same value for every allele there. These samples are counted *only* in N_FAIL, not in N_HET, N_HOM_ALT, N_HEMI or N_HOM_REF, and are left out of AC and AN. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md). |
-| **N_NO_COVERAGE** | int | Number of eligible samples whose tech lacks coverage evidence at this position. Excluded from `N_HOM_REF`; they still count in AN. Always `0` unless a coverage-evidence filter is active. See [Coverage Evidence](../advanced/coverage-evidence.md). |
+| **N_NO_COVERAGE** | int | Number of eligible samples whose tech lacks coverage evidence at this position. Excluded from `N_HOM_REF`; they still count in AN. Always `0` unless a coverage-evidence filter is active, and `0` with [`--exclude-no-coverage`](../advanced/coverage-evidence.md#excluding-uncovered-technologies), which removes those technologies instead. See [Coverage Evidence](../advanced/coverage-evidence.md). |
 
+
+---
+
+## Confidence Intervals (--ci)
+
+`query` and `annotate` accept `--ci`. `dump` does not. It adds three values computed from the reported AC and AN:
+
+| Field | Description |
+|-------|-------------|
+| **AF_CI_LOW** | Lower bound of the 95 % Clopper-Pearson (exact binomial) interval of AF |
+| **AF_CI_HIGH** | Upper bound of the same interval |
+| **FAF95** | Filtering allele frequency at 95 % confidence. `0` when AC ≤ 1 |
+
+In `annotate` they are the `AFQUERY_AF_CI_LOW`, `AFQUERY_AF_CI_HIGH` and `AFQUERY_FAF95` INFO fields. All three are missing when AN = 0.
+
+### Why it matters
+
+AC=0 does not prove that a variant is ultra-rare. In a cohort of 1,000 WGS samples (AN=2000), annotate a variant nobody carries:
+
+```bash
+afquery annotate --db ./db/ --input in.vcf --output out.vcf --ci
+```
+
+```
+AFQUERY_AC=0;AFQUERY_AN=2000;AFQUERY_AF=0;...;AFQUERY_AF_CI_LOW=0;AFQUERY_AF_CI_HIGH=0.001842739793;AFQUERY_FAF95=0
+```
+
+The data are still compatible with an AF of about 0.18 % (1 in 540 alleles). A threshold such as AF < 0.0001 cannot be established with this cohort.
+
+!!! note "`query` lists stored variants only"
+    A variant that no sample carries is not in the database, so `query` returns no row for it. Use `annotate` to get AC=0 with its AN and interval.
+
+### Limits
+
+- The values assume independent alleles. Relatives, population structure and inbreeding make the interval too narrow.
+- FAF95 treats the queried samples as one group. It is **not** equivalent to the gnomAD grpmax FAF, which is computed per population. To get values per population, filter by a population tag with `--phenotype` and compare the groups.
 
 ---
 
@@ -139,7 +175,7 @@ afquery annotate --db ./my_db/ --input in.vcf --output out.vcf --no-warn
 
 ### AC=0 with High AN
 
-AC=0 with a high AN (e.g., AN=4000) means the variant was **genuinely not observed** in a well-covered cohort. This is meaningful evidence that the variant is rare or absent in your population.
+AC=0 with a high AN (e.g., AN=4000) means the variant was **not observed** in a well-covered cohort. This is evidence that the variant is rare in your population. How rare depends on AN: see [`--ci`](#confidence-intervals-ci).
 
 
 ### N_FAIL > 0
@@ -164,6 +200,8 @@ When using `afquery annotate`, the following INFO fields are added to each varia
 | `AFQUERY_N_HOM_REF` | A (per ALT) | Count of samples carrying only the reference allele per ALT allele (homozygous, or hemizygous where haploid), excluding carriers of other ALT alleles at the position |
 | `AFQUERY_N_FAIL` | 1 (per site) | Samples with a failed call for any ALT allele at the position, each counted once |
 | `AFQUERY_N_NO_COVERAGE` | A (per ALT) | Eligible samples whose tech lacks coverage evidence at this position. Always `0` unless a coverage-evidence filter is active. See [Coverage Evidence](../advanced/coverage-evidence.md). |
+
+With `--ci`, the [confidence bounds](#confidence-intervals-ci) `AFQUERY_AF_CI_LOW`, `AFQUERY_AF_CI_HIGH` and `AFQUERY_FAF95` are added too (Float, per ALT).
 
 !!! note "Multi-allelic sites"
     Number=A fields have one value per ALT allele (comma-separated for multi-allelic sites). Number=1 fields are shared across all ALT alleles at the same position.

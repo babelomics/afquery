@@ -25,6 +25,9 @@ afquery create-db \
 
 ---
 
+!!! tip "Capture margins"
+    To count calls in the flanks of a capture kit, give each sample a margin in the optional [`padding_bp`](manifest-format.md#padding-capture-regions) manifest column.
+
 ## What Happens
 
 1. **Ingest phase** — Each VCF is parsed with cyvcf2. Genotypes and quality fields are written to a temporary per-sample Parquet file, one row per variant per sample.

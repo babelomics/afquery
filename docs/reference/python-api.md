@@ -37,8 +37,28 @@ CLI flags of the same name:
 |-----------|---------|-------------|
 | `min_pass`, `min_observed`, `min_quality_evidence` | `0` | Coverage-evidence gates. See [Coverage Evidence](../advanced/coverage-evidence.md). |
 | `fail_as_ref` | `False` | Count samples with a failed call as hom-ref in AN. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
+| `exclude_no_coverage` | `False` | Drop technologies failing a coverage criterion, carriers included. Biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 
 `variant_info` accepts the coverage-evidence gates only.
+
+All of these methods except `dump` also accept `ci=True` (default `False`). It
+fills `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95`, as
+[`--ci`](../getting-started/understanding-output.md#confidence-intervals-ci) does:
+
+```python
+r = db.query("chr1", 1000, ci=True)[0]
+print(r.AC, r.AN, r.AF_CI_LOW, r.AF_CI_HIGH, r.FAF95)
+# 3 2000 0.0003094429493123331 0.0043773201045296155 0.0004088457235819767
+```
+
+On the eight-sample database of
+[Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies):
+
+```python
+r = db.query("chr1", 1500, min_pass=1, exclude_no_coverage=True)[0]
+print(r.AC, r.AN, r.n_samples_eligible, r.N_NO_COVERAGE)
+# 4 12 6 0
+```
 
 ---
 
@@ -476,12 +496,16 @@ class QueryResult:
     N_FAIL: int              # Eligible samples with a failed call at the position (out of AC and AN)
     N_NO_COVERAGE: int       # Eligible samples whose tech lacks evidence (excluded from N_HOM_REF)
     AC_REF: int              # Reference alleles at the position (AN minus the AC of every ALT there)
+    AF_CI_LOW: float | None  # 95% Clopper-Pearson interval of AF (None unless ci=True)
+    AF_CI_HIGH: float | None
+    FAF95: float | None      # Filtering AF at 95% confidence; 0 if AC <= 1
 ```
 
 `AC_REF` is the same for every allele of a position, so
 `AN == AC_REF + sum(AC of the position's alleles)`, and the reference frequency
-is `AC_REF / AN`. It is the last field so that positional construction of
-`QueryResult` keeps working.
+is `AC_REF / AN`. `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95` come last and default to
+`None`, so positional construction of `QueryResult` keeps working. They are also
+`None` when AN is 0.
 
 At a biallelic site the genotype categories partition the eligible samples:
 `N_HET + N_HOM_ALT + N_HEMI + N_HOM_REF + N_FAIL + N_NO_COVERAGE == n_samples_eligible`.
@@ -546,6 +570,7 @@ class SampleFilter:
     min_observed: int = 0                 # partially-covered tech needs ≥K any-VCF entries
     min_quality_evidence: int = 0         # partially-covered tech needs ≥K quality_pass carriers (DB built with --min-dp/--min-gq)
     fail_as_ref: bool = False             # count samples with a failed call as hom-ref in AN
+    exclude_no_coverage: bool = False     # drop technologies failing a coverage criterion
 
     @staticmethod
     def parse(
@@ -556,6 +581,7 @@ class SampleFilter:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> SampleFilter
 ```
 

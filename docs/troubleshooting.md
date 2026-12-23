@@ -142,6 +142,30 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 ---
 
+## Can't get attribute 'SamplePaddedCaptureIndex'
+
+**Cause:** The database has samples with [`padding_bp`](guides/manifest-format.md#padding-capture-regions) above 0, and the installed afquery is 0.8.0 or earlier.
+
+**Fix:** Upgrade to 0.9.0 or later. Do not update that database with an older release.
+
+---
+
+## AC higher than AN, or negative AC_REF
+
+**Cause:** Before 0.9.0, a VCF that repeated a variant with different genotypes (`0/1` and `1/1`) added up both.
+
+**Fix:** Rebuild the database with 0.9.0 or later. The call is then recorded as failed (`N_FAIL`), with a warning.
+
+---
+
+## Carriers missing at records with `*`, `<*>` or `<NON_REF>`
+
+**Cause:** Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. `A` to `C,*`) was skipped entirely.
+
+**Fix:** Rebuild the database with 0.9.0 or later, or [normalize](getting-started/preprocessing.md) the VCFs first.
+
+---
+
 ## Next Steps
 
 - [FAQ](faq.md) — common questions and answers

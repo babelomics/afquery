@@ -58,6 +58,21 @@ afquery update-db \
   --bed-dir ./beds/
 ```
 
+### Padding of new samples
+
+The new manifest may have a [`padding_bp`](manifest-format.md#padding-capture-regions) column:
+
+- New samples can use any margin, whether or not the stored samples are padded.
+- Stored samples keep their margin. It cannot be changed: `--update-sample` only edits `sex` and `phenotype_codes`.
+- A technology already in the database keeps its stored capture regions. If the BED in `--bed-dir` has other regions, `update-db` ignores it and warns:
+
+```
+AfqueryWarning: beds2/wes_v1.bed differs from the capture regions stored for technology 'wes_v1'. The BED is ignored and the stored regions also apply to the new samples. If they were captured with other regions, add them under a new tech_name.
+```
+
+!!! warning "Do not update a padded database with an older release"
+    afquery 0.8.0 and earlier cannot query a database with padded samples. They fail with `Can't get attribute 'SamplePaddedCaptureIndex'`. Some of their `update-db` operations still succeed and do not know about the margins. Use 0.9.0 or later for every operation.
+
 ### Coverage-evidence handling
 
 If the database was created with `--min-dp` / `--min-gq` / `--min-qual` /

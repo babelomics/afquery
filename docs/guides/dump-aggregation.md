@@ -37,6 +37,9 @@ definition of each column.
 
 ---
 
+!!! warning "`--exclude-no-coverage`"
+    Do not sum groups of a dump made with `--exclude-no-coverage`. Each group drops technologies on [its own evidence](../advanced/coverage-evidence.md#groups-in-dump), so the sums need not match the total.
+
 ## Frequencies
 
 For a selection `S` of disjoint groups:

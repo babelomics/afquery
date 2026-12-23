@@ -42,9 +42,10 @@ AFQuery solves this with per-position, per-technology capture-aware AN, ploidy-a
 ## Features
 
 - **Constant-time subcohort queries** — bitmap intersections at query time; no per-query VCF re-scan.
-- **Capture-aware AN** — per-position eligibility from each technology's BED, eliminating systematic AF bias when mixing WGS / WES / panels and kit versions.
+- **Capture-aware AN** — per-position eligibility from each technology's BED, eliminating systematic AF bias when mixing WGS / WES / panels and kit versions. An optional per-sample `padding_bp` counts the flanks of the capture targets.
 - **Ploidy-aware sex chromosomes** — correct AN on chrX PAR / non-PAR, chrY, chrM, by sample sex.
 - **Coverage evidence model** — `N_NO_COVERAGE` separates trusted hom-ref from samples lacking sufficient evidence; query-time gates (`--min-pass`, `--min-observed`, `--min-quality-evidence`) keep AF conservative.
+- **Confidence bounds** — `--ci` adds the 95 % Clopper-Pearson interval of AF and FAF95.
 - **ACMG-compatible AC/AN/AF** — per-standard definitions, exposed as both query output and VCF INFO fields.
 - **Flexible metadata filtering** — arbitrary phenotype labels (ICD-10, HPO, OMIM, custom tags), inclusion or exclusion (`^` prefix), combined with sex and technology.
 - **Parallel VCF annotation** — multi-threaded; adds `AFQUERY_AC/AN/AF/AC_REF/N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF/N_FAIL/N_NO_COVERAGE` INFO fields.

@@ -19,6 +19,11 @@ resources/normalize_vcf.sh sample1 input.vcf.gz GRCh38.fa 8   # writes sample1_n
     database to correct them.
 
 
+!!! warning "VCFs with FILTER `.` normalized with the script from afquery 0.8.0 or earlier"
+    Those versions masked the genotypes of records with no filter applied, as if
+    they had failed one. Their carriers were not counted as such. Re-normalize the
+    original VCFs with the current script and rebuild the database.
+
 ---
 
 ## Why Normalize?

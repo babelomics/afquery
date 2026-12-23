@@ -57,6 +57,9 @@ This is the most critical distinction when applying PM2:
 | AC=0, AN=50 | Low coverage — absence is not meaningful | No |
 | AC=0, AN=0 | Position not covered by any eligible sample | No |
 
+!!! tip "Bound the frequency"
+    AC=0 is compatible with a non-zero frequency. Add [`--ci`](../getting-started/understanding-output.md#confidence-intervals-ci) and check `AF_CI_HIGH` against your threshold. With AN=2000 it is about 0.0018.
+
 ### Python Example: PM2 with AN Validation
 
 ```python
