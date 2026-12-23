@@ -108,8 +108,9 @@ def frequency_bounds(
     """``(low, high, faf95)``: 95 % Clopper-Pearson interval and FAF95.
 
     All three are ``None`` where there is no frequency to bound: ``an == 0``, or
-    ``ac > an``. The latter only arises from input VCFs that repeat a record with
-    different genotypes for the same sample, and must not abort a whole query.
+    ``ac > an``. The latter only arises in databases built by releases that
+    counted twice a record repeated with different genotypes for the same sample,
+    and must not abort a whole query.
     """
     if an == 0 or ac > an:
         return None, None, None

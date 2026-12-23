@@ -442,6 +442,24 @@ class TestIngest:
         _out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), "female", "GRCh37")
         assert inconsistent == []
 
+    @pytest.mark.parametrize("sex,chrom,pos,gts,failed", [
+        ("female", "chr1", 1000,      ["0/1", "1/1"], True),
+        ("female", "chr1", 1000,      ["1/1", "0/1"], True),
+        ("female", "chr1", 1000,      ["0/1", "0/1"], False),
+        ("female", "chr1", 1000,      ["0/1", "1|0"], False),
+        ("female", "chrX", 5_000_000, ["0/1", "1/1"], True),
+        # One copy whether written 1 or 1/1
+        ("male",   "chrX", 5_000_000, ["1", "1/1"],   False),
+        ("male",   "chrM", 100,       ["0/1", "1/1"], False),
+    ])
+    def test_repeated_record_that_disagrees(self, tmp_path, sex, chrom, pos, gts, failed):
+        """There is no telling which genotype is right, so the call fails."""
+        vcf = tmp_path / "s0.vcf"
+        _write_vcf(vcf, "S0", [(chrom, pos, "A", "T", gt) for gt in gts])
+        out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")
+        assert inconsistent == ([f"{chrom}:{pos}"] if failed else [])
+        assert pq.read_table(out)["filter_pass"].to_pylist() == [not failed] * 2
+
     def test_more_than_two_copies_recorded_as_failed(self, tmp_path):
         """1/1 for one ALT and 0/1 for another in separate records: three copies."""
         vcf = tmp_path / "s0.vcf"

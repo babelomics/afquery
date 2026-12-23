@@ -64,7 +64,7 @@ def _read_format_int(variant, field: str) -> int | None:
     return v_int
 
 
-def _exceeds_ploidy(
+def _is_inconsistent(
     refs: list[str],
     alts: list[str],
     gt_acs: list[int],
@@ -72,7 +72,9 @@ def _exceeds_ploidy(
     ploidy: int,
     chrom: str,
 ) -> bool:
-    """True if one sample's calls at a position carry more alleles than it has.
+    """True if one sample's calls at a position give it no single usable genotype.
+
+    Either they carry more alleles than it has, or a repeated record disagrees.
 
     A diploid sample carries two copies at most. A haploid one carries a single
     allele, so on chrX outside the PARs and on chrY a call naming two different
@@ -81,19 +83,21 @@ def _exceeds_ploidy(
     (1/1) names one allele and is read as haploid. chrM is haploid too, but there
     a 0/1 call is heteroplasmy, a mix of mtDNA copies, and only two ALT alleles
     are inconsistent. ``hets`` flags the records whose GT names two different
-    alleles. Alleles are told apart by REF and ALT, and a repeated record counts
-    once.
+    alleles. Alleles are told apart by REF and ALT. A repeated record counts once
+    if it agrees; with one and two copies of the allele (0/1 and 1/1) in a diploid
+    sample there is no telling which is right.
     """
     copies: dict[tuple[str, str], int] = {}
+    disagree = False
     for ref, alt, ac in zip(refs, alts, gt_acs):
         if ac > 0:
-            copies[(ref, alt)] = max(ac, copies.get((ref, alt), 0))
+            disagree |= copies.setdefault((ref, alt), ac) != ac
     if ploidy == 1:
         if chrom != MITO_CHROM and any(hets):
             return True
         return len(copies) > 1
     if ploidy == 2:
-        return sum(copies.values()) > 2
+        return disagree or sum(copies.values()) > 2
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
 
 
@@ -118,8 +122,9 @@ def ingest_sample(
     """Parse one VCF, write Parquet file.
 
     A position where the sample's calls carry more alleles than its ploidy
-    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male) has no usable
-    genotype: all its calls there are recorded as failed.
+    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male), or a repeated
+    record has different genotypes, has no usable genotype: all its calls there are
+    recorded as failed.
 
     Returns (output_path, elapsed_seconds, positions recorded as failed for
     that reason, as "chrom:pos").
@@ -152,7 +157,7 @@ def ingest_sample(
         if site is None:
             return
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
-        if _exceeds_ploidy(
+        if _is_inconsistent(
             refs[site_start:], alts[site_start:], gt_acs[site_start:],
             hets[site_start:], ploidy, site[0],
         ):
@@ -251,7 +256,7 @@ def _warn_inconsistent(sample_name: str, positions: list[str]) -> None:
     more = f" and {len(positions) - 10} more" if len(positions) > 10 else ""
     logger.warning(
         "[ingest] %s: %d position(s) with a genotype inconsistent with the sample's "
-        "ploidy, recorded as failed calls: %s%s",
+        "ploidy or with a repeated record, recorded as failed calls: %s%s",
         sample_name, len(positions), shown, more,
     )
 
@@ -267,7 +272,7 @@ def ingest_all(
     """Parallel ingestion via ProcessPoolExecutor. Collects all errors before raising.
 
     Warns, per sample, about positions recorded as failed because the genotype
-    exceeds the sample's ploidy. Samples skipped on resume were reported by the
+    exceeds the sample's ploidy or a repeated record disagrees. Samples skipped on resume were reported by the
     run that ingested them.
     """
     args_list = [
