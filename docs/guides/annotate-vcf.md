@@ -40,6 +40,8 @@ They are `.` when `AFQUERY_AN=0`. See [Confidence Intervals](../getting-started/
 
 With `--exclude-no-coverage`, technologies that fail a coverage criterion are [left out of every field](../advanced/coverage-evidence.md#excluding-uncovered-technologies), which biases AF upwards.
 
+If the input already has `AFQUERY_*` fields, they are removed along with their header lines, so the output only holds values from the last run. To keep two annotations (e.g. two cohorts), rename the fields of the first with `bcftools annotate --rename-annots` before running the second.
+
 !!! note "Multi-allelic sites"
     Number=A fields have one value per ALT allele (comma-separated for multi-allelic sites). Number=1 fields are shared across all ALT alleles at the same position.
 

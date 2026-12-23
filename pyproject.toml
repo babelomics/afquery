@@ -21,7 +21,7 @@ dependencies = [
     "duckdb>=0.10",
     "pyranges>=0.1.2,<0.2",
     "click>=8.1",
-    "cyvcf2>=0.30",
+    "cyvcf2>=0.32.1",
     "tqdm>=4.60",
 ]
 

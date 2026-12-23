@@ -168,6 +168,9 @@ def annotate_vcf(
     missing (``.``) where AN is 0. Floats are written with 10 significant digits;
     htslib-based readers load them in single precision (relative error 6e-8).
 
+    AFQUERY_* fields already in the input are removed, with their header lines, so
+    that everything in the output comes from this call.
+
     Returns a summary dict: {"n_variants": int, "n_annotated": int, "n_uncovered": int}.
     """
     import cyvcf2
@@ -184,12 +187,12 @@ def annotate_vcf(
     variant_buffers: dict[tuple[str, int], list] = {}
     query_buffers: dict[tuple[str, int], list[tuple[int, str, list[str]]]] = {}
 
-    vcf = cyvcf2.VCF(input_vcf)
-    vcf.add_info_to_header({
+    fields: list[dict[str, str]] = []
+    fields.append({
         "ID": "AFQUERY_AC", "Number": "A", "Type": "Integer",
         "Description": "Allele count in eligible samples",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_AN", "Number": "1", "Type": "Integer",
         "Description": (
             "Allele number in eligible samples, counting samples with a failed "
@@ -198,63 +201,77 @@ def annotate_vcf(
             "call at the position"
         ) + excluded,
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_AF", "Number": "A", "Type": "Float",
         "Description": "Allele frequency in eligible samples",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_AC_REF", "Number": "1", "Type": "Integer",
         "Description": "Reference allele count at the position in eligible samples: "
                        "AFQUERY_AN minus the allele count of every alt allele stored "
                        "at the position, including alleles not listed in this record",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_HET", "Number": "A", "Type": "Integer",
         "Description": "Count of heterozygous eligible samples (diploid genotypes) "
                        "per alt allele",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_HOM_ALT", "Number": "A", "Type": "Integer",
         "Description": "Count of homozygous alt eligible samples (diploid genotypes) "
                        "per alt allele; on chrM, every carrier",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_HEMI", "Number": "A", "Type": "Integer",
         "Description": "Count of hemizygous eligible samples per alt allele: males "
                        "carrying it on chrX outside the PARs or on chrY",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_HOM_REF", "Number": "A", "Type": "Integer",
         "Description": "Count of eligible samples carrying only the reference allele "
                        "per alt allele (homozygous, or hemizygous where haploid), "
                        "excluding carriers of other alt alleles at the position",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_FAIL", "Number": "1", "Type": "Integer",
         "Description": "Eligible samples with a failed call (FILTER!=PASS, or a "
                        "genotype inconsistent with ploidy) for any allele at the position",
     })
-    vcf.add_info_to_header({
+    fields.append({
         "ID": "AFQUERY_N_NO_COVERAGE", "Number": "A", "Type": "Integer",
         "Description": "Count of eligible samples whose tech lacks evidence at this "
                        "position (excluded from N_HOM_REF) per alt allele",
     })
     if ci:
         for bound in ("LOW", "HIGH"):
-            vcf.add_info_to_header({
+            fields.append({
                 "ID": f"AFQUERY_AF_CI_{bound}", "Number": "A", "Type": "Float",
                 "Description": f"{'Lower' if bound == 'LOW' else 'Upper'} bound of the 95% "
                                "Clopper-Pearson confidence interval of AFQUERY_AF, "
                                "assuming independent alleles",
             })
-        vcf.add_info_to_header({
+        fields.append({
             "ID": "AFQUERY_FAF95", "Number": "A", "Type": "Float",
             "Description": "Filtering allele frequency at 95% confidence over the eligible "
                            "samples as one group, assuming independent alleles; 0 if "
                            "AFQUERY_AC is 0 or 1. Not equivalent to the gnomAD grpmax FAF, "
                            "which is computed per population",
         })
+
+    vcf = cyvcf2.VCF(input_vcf)
+    # Fields of an earlier annotation: none may survive next to the new AC and AN
+    stale = [h["ID"] for h in vcf.header_iter()
+             if h.type == "INFO" and h["ID"].startswith("AFQUERY_")]
+    for field in fields:
+        vcf.add_info_to_header(field)
     writer = cyvcf2.Writer(output_vcf, vcf)
+    if stale:
+        # A header line cannot be redefined, and the old description may state other
+        # options. Only the writer drops the lines: reading the records needs them.
+        for name in stale:
+            writer.remove_header(name)
+        for field in fields:
+            writer.add_info_to_header(field)
 
     for variant in vcf:
 
@@ -310,6 +327,11 @@ def annotate_vcf(
         for variant in variant_buffers[(chrom, bucket)]:
             pos = variant.POS
             stats["n_variants"] += 1
+            for name in stale:
+                try:
+                    del variant.INFO[name]
+                except KeyError:
+                    pass
 
             # AN, N_FAIL and AC_REF are per position, so every alt's entry holds the
             # same values. AN is 0 with N_FAIL 0 only when no sample is eligible.
