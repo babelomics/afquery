@@ -1,4 +1,7 @@
 """DuckDB is opened with the threads each command may use, never with one per core."""
+import os
+from pathlib import Path
+
 import duckdb
 import pytest
 
@@ -37,6 +40,15 @@ def test_connect_sets_the_threads():
         con = storage.connect(threads)
         assert con.execute("SELECT current_setting('threads')").fetchone() == (threads,)
         con.close()
+
+
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="needs /proc")
+def test_connect_starts_no_other_threads():
+    before = len(os.listdir("/proc/self/task"))
+    con = storage.connect(1)
+    con.execute("SELECT 1").fetchall()
+    assert len(os.listdir("/proc/self/task")) <= before + 1
+    con.close()
 
 
 def test_single_position_uses_one_thread(db_path, opened):

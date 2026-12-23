@@ -50,6 +50,10 @@ def connect(threads: int | None = 1, **config) -> duckdb.DuckDBPyConnection:
     """
     if threads is not None:
         config["threads"] = threads
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2 also starts 256 threads for asynchronous reads, whatever `threads`
+        # says. Starting them takes longer than reading a position.
+        config.setdefault("async_threads", 0)
     return duckdb.connect(config=config)
 
 
