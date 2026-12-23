@@ -28,6 +28,10 @@ INGEST_SCHEMA = pa.schema([
     ("qual",        pa.float32()),  # VCF QUAL — None when '.'
 ])
 
+# ALT values that stand for "some other allele": an overlapping deletion, or any
+# allele not listed (gVCF)
+_PLACEHOLDER_ALTS = frozenset({"*", "<*>", "<NON_REF>"})
+
 
 class IngestError(RuntimeError):
     pass
@@ -93,6 +97,21 @@ def _exceeds_ploidy(
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
 
 
+def _usable_alts(variant) -> list[tuple[int, str]]:
+    """Alleles of a record to ingest, as (allele number in GT, ALT).
+
+    Placeholder alleles name no variant and are skipped. cyvcf2 types a record as a
+    whole, and one of them next to an SNV (A>C,*) makes it neither SNP nor indel, so
+    there each ALT is judged on its own.
+    """
+    alts = [(i, alt) for i, alt in enumerate(variant.ALT, 1) if alt not in _PLACEHOLDER_ALTS]
+    if variant.is_snp or variant.is_indel:
+        return alts
+    if variant.is_sv:
+        return []
+    return [(i, alt) for i, alt in alts if set(alt) <= set("ACGT")]
+
+
 def ingest_sample(
     sample_id: int, vcf_path: str, tmp_dir: str, sex: str, genome_build: str,
 ) -> tuple[str, float, list[str]]:
@@ -143,7 +162,8 @@ def ingest_sample(
 
     vcf = cyvcf2.VCF(vcf_path)
     for variant in vcf:
-        if not (variant.is_snp or variant.is_indel):
+        usable = _usable_alts(variant)
+        if not usable:
             continue
 
         gt = variant.genotypes[0]
@@ -167,9 +187,7 @@ def ingest_sample(
         # Missing GT (./.) at a failed site: track as N_FAIL for all ALTs
         if not alleles:
             if not fp:
-                for alt_str in variant.ALT:
-                    if alt_str == "*":
-                        continue
+                for _num, alt_str in usable:
                     chroms.append(chrom)
                     positions.append(pos)
                     refs.append(ref)
@@ -183,10 +201,7 @@ def ingest_sample(
                     quals.append(qual_val)
             continue
 
-        for idx, alt_str in enumerate(variant.ALT):
-            if alt_str == "*":
-                continue
-            alt_allele_num = idx + 1
+        for alt_allele_num, alt_str in usable:
             ac = alleles.count(alt_allele_num)
             if ac == 0:
                 continue
