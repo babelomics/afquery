@@ -403,21 +403,17 @@ class QueryEngine:
                     no_cov |= tech_eligible - (all_carriers & tech_eligible)
 
         # Phase 2: build-time --min-covered. The stored filtered_bitmap counts the
-        # quality-passing carriers of its own allele only, so at a multi-allelic
-        # site the gate is recomputed from the carriers of every allele there.
+        # carriers of its own allele only and is not updated when samples are
+        # removed, so the gate is recomputed from the quality-passing carriers.
         if filtered_bm is not None:
-            min_covered = self._coverage_filter.get("min_covered", 0)
             if site is None or site.quality_pass_bm is None:
                 no_cov |= (filtered_bm & eligible) - all_carriers
-            elif min_covered > 0:
-                for tech_id in self._targeted_capture:
-                    tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
-                    if len(site.quality_pass_bm & tech_bm) < min_covered:
-                        no_cov |= (tech_bm & eligible) - all_carriers
+            if quality_pass_bm is not None:
+                failing = self._techs_below(quality_pass_bm, self._min_covered())
+                no_cov |= (failing & eligible) - all_carriers
 
         # Phase 2: quality_pass gate (--min-quality-evidence K)
         if quality_pass_bm is not None and min_quality_evidence > 0:
-            already_filtered = filtered_bm if filtered_bm is not None else BitMap()
             for tech_id in self._targeted_capture:
                 tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
                 tech_eligible = eligible & tech_bm
@@ -425,9 +421,7 @@ class QueryEngine:
                     continue
                 quality_count = len(quality_pass_bm & tech_eligible)
                 if quality_count < min_quality_evidence:
-                    # additionally filter non-carrier, not-already-filtered samples
-                    extra = tech_eligible - (all_carriers & tech_eligible) - already_filtered
-                    no_cov |= extra
+                    no_cov |= tech_eligible - all_carriers
 
         return no_cov
 

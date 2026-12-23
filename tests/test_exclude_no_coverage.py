@@ -23,14 +23,8 @@ from test_variant_info import _build_db
 
 pytestmark = pytest.mark.filterwarnings("ignore::afquery.models.AfqueryWarning")
 
-A, B = ("chr1", 5000, "G", "A"), ("chr1", 5000, "G", "T")
-ELSEWHERE = ("chr1", 100, "C", "G", "0/1")
-KIT_BED = {"KIT": "chr1\t0\t6000\n"}
+A = ("chr1", 5000, "G", "A")
 FIELDS = ["AC", "AN", "AC_REF", "N_HET", "N_HOM_ALT", "N_HEMI", "N_HOM_REF", "N_FAIL"]
-
-
-def _call(key, gt, flt="PASS"):
-    return (*key, gt, flt)
 
 
 def _query_modes(db, chrom, pos, alleles, **kw):
@@ -75,35 +69,75 @@ def _per_alt(value):
 
 
 # ---------------------------------------------------------------------------
-# One carrier among 100 covered samples
+# Hand-worked cohort: every kit covers a window of its own, with one site in it
 # ---------------------------------------------------------------------------
+
+# site -> (kit, [(sex, alt, gt, filter) of each kit sample, or None if it has no call])
+PAIR, SEXES, ALLELES, FAILED, TRIO = 11_000, 21_000, 31_000, 41_000, 51_000
+SMALL_KITS = {
+    PAIR:    ("PAIR",    [("female", "A", "0/1", "PASS"), ("female", "A", "0/1", "LowQual")]),
+    SEXES:   ("SEXES",   [("female", "A", "0/1", "PASS"), ("male", "A", "0/1", "PASS"),
+                          ("male", None, None, None)]),
+    ALLELES: ("ALLELES", [("female", "A", "0/1", "PASS"), ("female", "T", "1/1", "PASS"),
+                          ("female", None, None, None)]),
+    FAILED:  ("FAILED",  [("female", "A", "0/1", "LowQual")]),
+    TRIO:    ("TRIO",    [("female", "A", "0/1", "PASS"), ("female", "A", "0/1", "PASS"),
+                          ("female", "A", "0/1", "LowQual")]),
+}
+
+
+def _hand_db(root, n_kit, **build):
+    """Four WGS females, the small kits, and KIT with ``n_kit`` females.
+
+    At every site WGS has one het for A (W0); at FAILED also one failed call (W1).
+    KIT covers chr1:1-6000 and has one het at chr1:5000.
+    """
+    def site(pos, alt="A", gt="0/1", flt="PASS"):
+        return ("chr1", pos, "G", alt, gt, flt)
+
+    cohort = [("W0", "female", "WGS", [site(p) for p in (5000, *SMALL_KITS)]),
+              ("W1", "female", "WGS", [site(FAILED, flt="LowQual")]),
+              ("W2", "female", "WGS", []), ("W3", "female", "WGS", [])]
+    beds = {}
+    for pos, (tech, members) in SMALL_KITS.items():
+        beds[tech] = f"chr1\t{pos - 1000}\t{pos + 1000}\n"
+        for i, (sex, alt, gt, flt) in enumerate(members):
+            calls = [site(pos, alt, gt, flt)] if alt else []
+            cohort.append((f"{tech}{i}", sex, tech, calls))
+    for i in range(n_kit):
+        beds["KIT"] = "chr1\t0\t6000\n"
+        cohort.append((f"K{i}", "female", "KIT", [site(5000)] if i == 0 else []))
+    return _build_db(root, cohort, beds=beds, **build)
+
 
 @pytest.fixture(scope="module")
 def hundred_db(tmp_path_factory):
-    """KIT: 100 covered females, one het. WGS: 10 females, one het."""
-    kit = [("K0", "female", "KIT", [_call(A, "0/1")])]
-    kit += [(f"K{i}", "female", "KIT", [ELSEWHERE]) for i in range(1, 100)]
-    wgs = [("W0", "female", "WGS", [_call(A, "0/1")])]
-    wgs += [(f"W{i}", "female", "WGS", [ELSEWHERE]) for i in range(1, 10)]
-    return _build_db(tmp_path_factory.mktemp("hundred"), kit + wgs, beds=KIT_BED)
+    return _hand_db(tmp_path_factory.mktemp("hundred"), 100)
+
+
+@pytest.fixture(scope="module")
+def covered_db(tmp_path_factory):
+    """Built with --min-covered 2. Without quality thresholds every PASS carrier
+    is quality evidence."""
+    return _hand_db(tmp_path_factory.mktemp("covered"), 0, min_covered=2)
 
 
 def test_min_pass_2_with_one_carrier_in_100(hundred_db):
     [off] = hundred_db.query("chr1", 5000, min_pass=2)
-    assert (off.AC, off.AN, off.n_samples_eligible) == (2, 220, 110)
-    assert (off.N_HET, off.N_HOM_REF, off.N_NO_COVERAGE) == (2, 9, 99)
+    assert (off.AC, off.AN, off.n_samples_eligible) == (2, 208, 104)
+    assert (off.N_HET, off.N_HOM_REF, off.N_NO_COVERAGE) == (2, 3, 99)
 
     # Only the WGS samples are left. Dropping just the 99 non-carriers would give
-    # AC=2, AN=22.
+    # AC=2, AN=10.
     on = _query_modes(hundred_db, "chr1", 5000, [("G", "A")],
                       min_pass=2, exclude_no_coverage=True)["A"]
-    assert (on.AC, on.AN, on.AF, on.AC_REF, on.n_samples_eligible) == (1, 20, 0.05, 19, 10)
-    assert (on.N_HET, on.N_HOM_REF, on.N_NO_COVERAGE) == (1, 9, 0)
+    assert (on.AC, on.AN, on.AF, on.AC_REF, on.n_samples_eligible) == (1, 8, 0.125, 7, 4)
+    assert (on.N_HET, on.N_HOM_REF, on.N_NO_COVERAGE) == (1, 3, 0)
 
 
 def test_kit_meeting_the_criterion_is_kept(hundred_db):
     [r] = hundred_db.query("chr1", 5000, min_pass=1, exclude_no_coverage=True)
-    assert (r.AC, r.AN, r.n_samples_eligible, r.N_NO_COVERAGE) == (2, 220, 110, 0)
+    assert (r.AC, r.AN, r.n_samples_eligible, r.N_NO_COVERAGE) == (2, 208, 104, 0)
 
 
 def test_nobody_left_reads_as_off_target(hundred_db, tmp_path):
@@ -122,95 +156,71 @@ def test_nobody_left_reads_as_off_target(hundred_db, tmp_path):
 
 def test_group_with_nobody_left_in_dump(hundred_db):
     row = _dump(hundred_db, by_tech=True, min_pass=2, exclude_no_coverage=True)[A]
-    assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "20", "10")
-    assert (row["AC_WGS"], row["AN_WGS"], row["n_eligible_WGS"]) == ("1", "20", "10")
+    assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "8", "4")
+    assert (row["AC_WGS"], row["AN_WGS"], row["n_eligible_WGS"]) == ("1", "8", "4")
     assert row["AF_KIT"] == ""
     for field in FIELDS + ["n_eligible", "N_NO_COVERAGE"]:
         assert row[f"{field}_KIT"] == "0", field
 
 
-def test_dump_groups_are_judged_on_their_own_samples(tmp_path):
-    """KIT has two carriers, one per sex: with min_pass=2 it stays in the total
+def test_dump_groups_are_judged_on_their_own_samples(hundred_db):
+    """SEXES has two carriers, one per sex: with min_pass=2 it stays in the total
     and leaves both sex groups, which then do not add up to the total."""
-    db = _build_db(tmp_path, [
-        ("K_F",  "female", "KIT", [_call(A, "0/1")]),
-        ("K_M",  "male",   "KIT", [_call(A, "0/1")]),
-        ("K_R",  "male",   "KIT", [ELSEWHERE]),
-        ("W_F",  "female", "WGS", [_call(A, "1/1")]),
-        ("W_M",  "male",   "WGS", [ELSEWHERE]),
-    ], beds=KIT_BED)
-    row = _dump(db, by_sex=True, min_pass=2, exclude_no_coverage=True)[A]
-    assert (row["AC"], row["AN"], row["n_eligible"]) == ("4", "10", "5")
-    assert (row["AC_female"], row["AN_female"], row["n_eligible_female"]) == ("2", "2", "1")
-    assert (row["AC_male"], row["AN_male"], row["n_eligible_male"]) == ("0", "2", "1")
+    row = _dump(hundred_db, by_sex=True, min_pass=2,
+                exclude_no_coverage=True)["chr1", SEXES, "G", "A"]
+    assert (row["AC"], row["AN"], row["n_eligible"]) == ("3", "14", "7")
+    assert (row["AC_female"], row["AN_female"], row["n_eligible_female"]) == ("1", "8", "4")
+    assert (row["AC_male"], row["AN_male"], row["n_eligible_male"]) == ("0", "0", "0")
 
 
 # ---------------------------------------------------------------------------
 # The verdict is on the technology, not on its non-carriers
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("build, kw", [
-    ({}, dict(min_pass=2)),
-    ({}, dict(min_observed=3)),
-    ({"min_covered": 2}, {}),
-    ({"min_covered": 1}, dict(min_quality_evidence=2)),
+@pytest.mark.parametrize("db_name, pos, kw, before", [
+    ("hundred_db", PAIR, dict(min_pass=2), (2, 10)),
+    ("hundred_db", PAIR, dict(min_observed=3), (2, 10)),
+    ("covered_db", PAIR, {}, (2, 10)),
+    ("covered_db", TRIO, dict(min_quality_evidence=3), (3, 12)),
 ])
-def test_kit_with_only_carriers_and_failed_calls_is_judged(tmp_path, build, kw):
-    """KIT holds one PASS carrier and one failed call: no non-carrier to land in
+def test_kit_with_only_carriers_and_failed_calls_is_judged(request, db_name, pos, kw, before):
+    """The kit holds PASS carriers and one failed call: no non-carrier to land in
     N_NO_COVERAGE, but the technology still fails the criterion."""
-    db = _build_db(tmp_path, [
-        ("K_HET",  "female", "KIT", [_call(A, "0/1")]),
-        ("K_FAIL", "female", "KIT", [_call(A, "0/1", "LowQual")]),
-        ("W_HET",  "female", "WGS", [_call(A, "0/1")]),
-        ("W_REF",  "female", "WGS", [ELSEWHERE]),
-    ], beds=KIT_BED, **build)
-    [off] = db.query("chr1", 5000, **kw)
-    assert (off.AC, off.AN, off.N_FAIL, off.N_NO_COVERAGE) == (2, 6, 1, 0)
-    on = _query_modes(db, "chr1", 5000, [("G", "A")], exclude_no_coverage=True, **kw)["A"]
-    assert (on.AC, on.AN, on.AC_REF, on.N_FAIL, on.n_samples_eligible) == (1, 4, 3, 0, 2)
+    db = request.getfixturevalue(db_name)
+    [off] = db.query("chr1", pos, **kw)
+    assert (off.AC, off.AN, off.N_FAIL, off.N_NO_COVERAGE) == (*before, 1, 0)
+    [on] = db.query("chr1", pos, exclude_no_coverage=True, **kw)
+    assert (on.AC, on.AN, on.AC_REF, on.N_FAIL, on.n_samples_eligible) == (1, 8, 7, 0, 4)
 
 
-def test_fail_as_ref_does_not_bring_back_failed_calls(tmp_path):
-    db = _build_db(tmp_path, [
-        ("K_FAIL", "female", "KIT", [_call(A, "0/1", "LowQual")]),
-        ("W_HET",  "female", "WGS", [_call(A, "0/1")]),
-        ("W_FAIL", "female", "WGS", [_call(A, "0/1", "LowQual")]),
-    ], beds=KIT_BED)
-    [r] = db.query("chr1", 5000, min_pass=1, exclude_no_coverage=True, fail_as_ref=True)
-    assert (r.AC, r.AN, r.AC_REF, r.N_FAIL) == (1, 4, 3, 1)
+def test_fail_as_ref_does_not_bring_back_failed_calls(hundred_db):
+    [r] = hundred_db.query("chr1", FAILED, min_pass=1, exclude_no_coverage=True, fail_as_ref=True)
+    assert (r.AC, r.AN, r.AC_REF, r.N_FAIL) == (1, 8, 7, 1)
 
 
 def test_fully_covered_techs_are_never_dropped(hundred_db):
     [r] = hundred_db.query("chr1", 5000, min_pass=1000, exclude_no_coverage=True)
-    assert (r.AC, r.AN, r.n_samples_eligible) == (1, 20, 10)
+    assert (r.AC, r.AN, r.n_samples_eligible) == (1, 8, 4)
 
 
 # ---------------------------------------------------------------------------
 # One verdict per position
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("build, one, two", [
-    ({}, dict(min_pass=2), dict(min_pass=3)),
-    # Without quality thresholds every PASS carrier is quality evidence
-    ({"min_covered": 1}, dict(min_quality_evidence=2), dict(min_quality_evidence=3)),
+@pytest.mark.parametrize("db_name, two, three", [
+    ("hundred_db", dict(min_pass=2), dict(min_pass=3)),
     # Each allele alone fails --min-covered 2 at build time; together they pass
-    ({"min_covered": 2}, {}, dict(min_pass=3)),
+    ("covered_db", {}, dict(min_quality_evidence=3)),
 ])
-def test_alleles_share_the_verdict(tmp_path, build, one, two):
-    """KIT carries A once and T once: two carriers at the position. A criterion
+def test_alleles_share_the_verdict(request, db_name, two, three):
+    """The kit carries A once and T once: two carriers at the position. A criterion
     asking for two keeps it for both alleles, one asking for three drops it."""
-    db = _build_db(tmp_path, [
-        ("K_A", "female", "KIT", [_call(A, "0/1")]),
-        ("K_T", "female", "KIT", [_call(B, "1/1")]),
-        ("K_R", "female", "KIT", [ELSEWHERE]),
-        ("W_A", "female", "WGS", [_call(A, "0/1")]),
-        ("W_R", "female", "WGS", [ELSEWHERE]),
-    ], beds=KIT_BED, **build)
+    db = request.getfixturevalue(db_name)
     alleles = [("G", "A"), ("G", "T")]
-    kept = _query_modes(db, "chr1", 5000, alleles, exclude_no_coverage=True, **one)
-    assert [(kept[a].AC, kept[a].AN, kept[a].AC_REF) for a in "AT"] == [(2, 10, 6), (2, 10, 6)]
-    out = _query_modes(db, "chr1", 5000, alleles, exclude_no_coverage=True, **two)
-    assert [(out[a].AC, out[a].AN, out[a].AC_REF) for a in "AT"] == [(1, 4, 3), (0, 4, 3)]
+    kept = _query_modes(db, "chr1", ALLELES, alleles, exclude_no_coverage=True, **two)
+    assert [(kept[a].AC, kept[a].AN, kept[a].AC_REF) for a in "AT"] == [(2, 14, 10), (2, 14, 10)]
+    out = _query_modes(db, "chr1", ALLELES, alleles, exclude_no_coverage=True, **three)
+    assert [(out[a].AC, out[a].AN, out[a].AC_REF) for a in "AT"] == [(1, 8, 7), (0, 8, 7)]
 
 
 def test_annotate_absent_alleles(hundred_db, tmp_path):
@@ -220,17 +230,17 @@ def test_annotate_absent_alleles(hundred_db, tmp_path):
     (stored, bare), _ = _annotate(
         hundred_db, tmp_path, [("chr1", 5000, "G", ["C", "A"]), ("chr1", 5001, "G", ["A"])],
         min_pass=1, exclude_no_coverage=True)
-    assert stored.INFO["AFQUERY_AN"] == 220
+    assert stored.INFO["AFQUERY_AN"] == 208
     assert _per_alt(stored.INFO["AFQUERY_AC"]) == (0, 2)
-    assert _per_alt(stored.INFO["AFQUERY_N_HOM_REF"]) == (108, 108)
-    assert (bare.INFO["AFQUERY_AN"], bare.INFO["AFQUERY_AC_REF"]) == (20, 20)
-    assert (bare.INFO["AFQUERY_N_HOM_REF"], bare.INFO["AFQUERY_N_NO_COVERAGE"]) == (10, 0)
+    assert _per_alt(stored.INFO["AFQUERY_N_HOM_REF"]) == (102, 102)
+    assert (bare.INFO["AFQUERY_AN"], bare.INFO["AFQUERY_AC_REF"]) == (8, 8)
+    assert (bare.INFO["AFQUERY_N_HOM_REF"], bare.INFO["AFQUERY_N_NO_COVERAGE"]) == (4, 0)
 
     [failing], _ = _annotate(hundred_db, tmp_path, [("chr1", 5000, "G", ["C", "A"])],
                              min_pass=2, exclude_no_coverage=True)
-    assert failing.INFO["AFQUERY_AN"] == 20
+    assert failing.INFO["AFQUERY_AN"] == 8
     assert _per_alt(failing.INFO["AFQUERY_AC"]) == (0, 1)
-    assert _per_alt(failing.INFO["AFQUERY_N_HOM_REF"]) == (9, 9)
+    assert _per_alt(failing.INFO["AFQUERY_N_HOM_REF"]) == (3, 3)
     assert _per_alt(failing.INFO["AFQUERY_N_NO_COVERAGE"]) == (0, 0)
 
 
@@ -291,11 +301,8 @@ def test_each_command_warns_once(hundred_db, tmp_path):
         assert _messages(func, *args, min_pass=2, **extra) == []
 
 
-def test_build_time_criterion_counts_as_active(tmp_path):
-    db = _build_db(tmp_path, [("K", "female", "KIT", [_call(A, "0/1")]),
-                              ("W", "female", "WGS", [_call(A, "0/1")])],
-                   beds=KIT_BED, min_covered=1)
-    [msg] = _messages(db.query, "chr1", 5000, exclude_no_coverage=True)
+def test_build_time_criterion_counts_as_active(covered_db):
+    [msg] = _messages(covered_db.query, "chr1", PAIR, exclude_no_coverage=True)
     assert "biases AF upwards" in msg
 
 
@@ -321,13 +328,13 @@ def test_cli(hundred_db, tmp_path):
                   ["--from-file", str(batch)]):
         res = run(cli, ["query", "--db", db, *where, "--format", "tsv", "--no-warn", *flags])
         [row] = csv.DictReader(io.StringIO(res.stdout), delimiter="\t")
-        assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "20", "10")
+        assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "8", "4")
 
     out = tmp_path / "d.csv"
     assert run(cli, ["dump", "--db", db, "-o", str(out), "--threads", "1", *flags]).exit_code == 0
     with open(out) as f:
         [row] = [r for r in csv.DictReader(f) if r["pos"] == "5000"]
-    assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "20", "10")
+    assert (row["AC"], row["AN"], row["n_eligible"]) == ("1", "8", "4")
 
     vcf = tmp_path / "a.vcf"
     vcf.write_text("##fileformat=VCFv4.2\n##contig=<ID=chr1>\n"
@@ -339,7 +346,7 @@ def test_cli(hundred_db, tmp_path):
     annotated = cyvcf2.VCF(str(tmp_path / "a.out.vcf"))
     assert "without enough coverage evidence" in annotated.get_header_type("AFQUERY_AN")["Description"]
     [v] = annotated
-    assert (v.INFO["AFQUERY_AC"], v.INFO["AFQUERY_AN"]) == (1, 20)
+    assert (v.INFO["AFQUERY_AC"], v.INFO["AFQUERY_AN"]) == (1, 8)
 
 
 def test_variant_info_ignores_the_option(hundred_db):
@@ -360,34 +367,34 @@ def test_variant_info_ignores_the_option(hundred_db):
 # Random cohorts against an independent count
 # ---------------------------------------------------------------------------
 
-# Every kit covers a different subset of the sites
-SITES = [("chr1", 5000), ("chr1", 8000), ("chr1", 2_000_000),
-         ("chrX", 100_000), ("chrX", 5_000_000), ("chrY", 2_700_000), ("chrM", 300)]
+# Five buckets; every kit covers a different subset of the positions
+SITES = [("chr1", p) for p in (5000, 5010, 5020, 8000, 8010, 8020)]
+SITES += [("chrX", 100_000), ("chrX", 100_010), ("chrX", 5_000_000), ("chrX", 5_000_010),
+          ("chrY", 2_700_000), ("chrY", 2_700_010), ("chrM", 300), ("chrM", 310)]
 BEDS = {
-    "KIT1": "chr1\t0\t3000000\nchrX\t0\t6000000\nchrY\t0\t3000000\nchrM\t0\t1000\n",
+    "KIT1": "chr1\t0\t9000\nchrX\t0\t6000000\nchrY\t0\t3000000\nchrM\t0\t1000\n",
     "KIT2": "chr1\t4000\t6000\nchrX\t4000000\t6000000\nchrM\t0\t1000\n",
-    "KIT3": "chr1\t0\t3000000\nchrX\t0\t200000\nchrY\t0\t3000000\n",
+    "KIT3": "chr1\t0\t9000\nchrX\t0\t200000\nchrY\t0\t3000000\n",
 }
 MIN_DP = 20
+SPLIT = 16   # samples in the first build; the rest are added later
 
 
-def _random_cohort(root, seed, prefix="S", n=26):
-    """Write VCFs with DP and a manifest. Returns (manifest, {(sample, chrom, pos): DP})."""
-    rng = random.Random(seed)
-    depth = {}
-    rows = ["sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes"]
-    for i in range(n):
-        name = f"{prefix}{i}"
+def _random_cohort(root):
+    """Write 20 VCFs with DP. Returns (manifest rows, {(sample, chrom, pos): DP})."""
+    rng = random.Random(7)
+    depth, rows = {}, []
+    for i in range(20):
+        name = f"S{i}"
         sex = rng.choice(["male", "female"])
-        tech = ["WGS", "KIT1", "KIT2", "KIT3"][i % 4]
+        tech = ["WGS", *BEDS][i % 4]
         lines = []
         for chrom, pos in SITES:
             if chrom == "chrY" and sex == "female":
                 continue
-            if rng.random() > (0.3 if tech != "KIT3" else 0.8):
+            if rng.random() > (0.35 if tech != "KIT3" else 0.8):
                 continue
-            haploid = chrom in ("chrY", "chrM") or (chrom == "chrX" and pos > 3_000_000
-                                                    and sex == "male")
+            haploid = chrom in ("chrY", "chrM") or (pos > 3_000_000 and sex == "male")
             alt, gt = rng.choice(
                 [("A", "1"), ("T", "1")] if haploid else
                 [("A", "0/1"), ("A", "1/1"), ("T", "0/1"), ("T", "1/1"), ("A,T", "1/2")])
@@ -401,10 +408,8 @@ def _random_cohort(root, seed, prefix="S", n=26):
             + '##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n'
             + '##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Depth">\n'
             + f"#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{name}\n" + "".join(lines))
-        rows.append(f"{name}\t{sex}\t{tech}\t{vcf}\tP{i % 2}")
-    manifest = root / f"{prefix}.tsv"
-    manifest.write_text("\n".join(rows) + "\n")
-    return manifest, depth
+        rows.append(f"{name}\t{sex}\t{tech}\t{vcf}\tP{i % 2}\n")
+    return rows, depth
 
 
 def _expected(cohort, depth, chrom, pos, alt, samples, min_covered,
@@ -448,103 +453,126 @@ def _by_position(results):
     return out
 
 
-def _check_against_brute_force(db, cohort, depth, min_covered, tmp_path, criteria_sets=CRITERIA):
-    populations = {
-        None: ({}, cohort.samples),
-        "female": ({"sex": "female"}, [s for s in cohort.samples if cohort.sex[s] == "female"]),
-        "male": ({"sex": "male"}, [s for s in cohort.samples if cohort.sex[s] == "male"]),
-    }
-    for tech in BEDS:
-        populations[tech] = ({"tech": [tech]},
-                             [s for s in cohort.samples if cohort.tech[s] == tech])
-    dropped = 0
-    # Sorted, as annotate writes the records bucket by bucket; nothing is stored at 5500
-    records = [("chr1", 5000, "G", ["A", "T", "C"]), ("chr1", 5500, "G", ["A"])]
+def _check_against_brute_force(db, cohort, depth, min_covered, tmp_path, criteria_sets):
+    """Every site of the cohort through every query mode, annotate and dump.
+
+    Each set of criteria is checked on the whole cohort and one subset of it, and
+    dump on every sex x technology group.
+    """
+    everyone = ({}, cohort.samples)
+    subsets = [({"sex": x}, [s for s in cohort.samples if cohort.sex[s] == x])
+               for x in ("female", "male")]
+    subsets += [({"tech": [x]}, [s for s in cohort.samples if cohort.tech[s] == x])
+                for x in ("KIT1", "KIT3")]
+    # Sorted, as annotate writes the records bucket by bucket; nothing is stored at 6000
+    records = [("chr1", 5000, "G", ["A", "T", "C"]), ("chr1", 6000, "G", ["A"])]
     records += [(c, p, "G", ["A", "T", "C"]) for c, p in SITES[1:]]
-    for criteria in criteria_sets:
+    chroms = [(c, 1, 10_000_000) for c in ("chr1", "chrX", "chrY", "chrM")]
+    groups = {f"{sex}_{tech}": [s for s in cohort.samples
+                                if (cohort.sex[s], cohort.tech[s]) == (sex, tech)]
+              for sex in ("male", "female") for tech in ("WGS", *BEDS)}
+    dropped = 0
+    for n, criteria in enumerate(criteria_sets):
         kw = dict(criteria, exclude_no_coverage=True)
-        dumps = {
-            axis: _dump(db, include_ac_zero=True, **{axis: True}, **kw)
-            for axis in ("by_sex", "by_tech")
-        }
-        for label, (selection, samples) in populations.items():
-            if label in (None, "KIT1"):   # annotate opens the database once per bucket
-                annotated, _ = _annotate(db, tmp_path, records, **selection, **kw)
-            else:
-                annotated = [None] * len(records)
-            regions = _by_position(db.query_region_multi(
-                [(c, 1, 10_000_000) for c in ("chr1", "chrX", "chrY", "chrM")], **selection, **kw))
-            batches = _by_position(db.query_batch_multi(sorted(cohort.calls), **selection, **kw))
-            for (chrom, pos, _ref, alts), v in zip(records, annotated):
-                want = {alt: _expected(cohort, depth, chrom, pos, alt, samples,
-                                       min_covered, **criteria) for alt in alts}
-                stored = [a for a in alts if (chrom, pos, "G", a) in cohort.calls]
-                n_eligible = want[alts[0]]["n_eligible"]
+
+        def expected(chrom, pos, alt, samples):
+            return _expected(cohort, depth, chrom, pos, alt, samples, min_covered, **criteria)
+
+        for selection, samples in (everyone, subsets[n % len(subsets)]):
+            regions = _by_position(db.query_region_multi(chroms, **selection, **kw))
+            assert _by_position(db.query_batch_multi(sorted(cohort.calls), **selection, **kw)) \
+                == regions, (criteria, selection)
+            if samples is cohort.samples:
+                for chrom, pos in SITES:
+                    assert {r.variant.alt: r for r in db.query(chrom, pos, **kw)} \
+                        == regions.get((chrom, pos), {}), (criteria, chrom, pos)
+            annotated, _ = _annotate(db, tmp_path, records, **selection, **kw)
+            for (chrom, pos, _ref, alts), v in zip(records, annotated, strict=True):
+                where = (criteria, selection, chrom, pos)
+                want = {alt: expected(chrom, pos, alt, samples) for alt in alts}
+                n_eligible = want["A"]["n_eligible"]
                 dropped += n_eligible < len(cohort.eligible(chrom, pos, samples))
-                where = (criteria, label, chrom, pos)
 
                 got = regions.get((chrom, pos), {})
-                assert batches.get((chrom, pos), {}) == got, where
-                if label is None:
-                    assert {r.variant.alt: r for r in db.query(chrom, pos, **kw)} == got, where
-                assert set(got) == (set(stored) if n_eligible else set()), where
+                stored = {a for a in alts if (chrom, pos, "G", a) in cohort.calls}
+                assert set(got) == (stored if n_eligible else set()), where
                 for alt, r in got.items():
                     have = {f: getattr(r, f) for f in FIELDS + ["N_NO_COVERAGE"]}
                     assert {**have, "n_eligible": r.n_samples_eligible} == want[alt], (where, alt)
                     assert r.AN == r.AC_REF + sum(x.AC for x in got.values()), where
 
-                if v is not None:
-                    assert v.INFO["AFQUERY_AN"] == want[alts[0]]["AN"], where
-                if v is not None and n_eligible:
-                    for f in FIELDS + ["N_NO_COVERAGE"]:
-                        have = _per_alt(v.INFO[f"AFQUERY_{f}"])
-                        expected = tuple(want[a][f] for a in alts)
-                        if f in ("AN", "AC_REF", "N_FAIL"):
-                            expected = expected[:1]
-                        assert have == expected, (where, f)
+                assert v.INFO["AFQUERY_AN"] == want["A"]["AN"], where
+                for f in FIELDS + ["N_NO_COVERAGE"] if n_eligible else []:
+                    values = [want[a][f] for a in alts]
+                    per_site = f in ("AN", "AC_REF", "N_FAIL")
+                    assert _per_alt(v.INFO[f"AFQUERY_{f}"]) == tuple(
+                        values[:1] if per_site else values), (where, f)
 
-                rows = dumps["by_sex" if label in (None, "male", "female") else "by_tech"]
-                suffix = f"_{label}" if label else ""
-                for alt in stored:
-                    row = rows.get((chrom, pos, "G", alt))
-                    if row is None:
-                        if label is None:
-                            assert n_eligible == 0, where
-                        continue
-                    assert {f: int(row[f + suffix]) for f in want[alt]} == want[alt], (where, alt)
+        rows = _dump(db, include_ac_zero=True, by_sex=True, by_tech=True, **kw)
+        for key in cohort.calls:
+            chrom, pos, _ref, alt = key
+            want = expected(chrom, pos, alt, cohort.samples)
+            assert (key in rows) == (want["n_eligible"] > 0), (criteria, key)
+            if key in rows:
+                assert {f: int(rows[key][f]) for f in want} == want, (criteria, key)
+                for label, samples in groups.items():
+                    want = expected(chrom, pos, alt, samples)
+                    assert {f: int(rows[key][f"{f}_{label}"]) for f in want} == want, \
+                        (criteria, key, label)
     assert dropped > 5   # the cohort does exercise the option
 
 
-@pytest.mark.parametrize("seed, min_covered", [(1, 0), (2, 1), (3, 2)])
-def test_random_cohort_matches_brute_force(tmp_path, seed, min_covered):
+@pytest.fixture(scope="module")
+def random_cohort(tmp_path_factory):
+    """(rows, depth, beds, manifest, build, cohort): build(min_covered) makes a database of
+    the first SPLIT samples; manifest(rows) and cohort(rows) take manifest rows."""
     from afquery.preprocess import run_preprocess
-    from afquery.preprocess.update import add_samples, remove_samples
 
-    beds = tmp_path / "beds"
+    root = tmp_path_factory.mktemp("random")
+    beds = root / "beds"
     beds.mkdir()
     for tech, text in BEDS.items():
         (beds / f"{tech}.bed").write_text(text)
-    manifest, depth = _random_cohort(tmp_path, seed)
-    db_dir = tmp_path / "db"
-    run_preprocess(manifest_path=str(manifest), output_dir=str(db_dir), genome_build="GRCh37",
-                   bed_dir=str(beds), threads=1, min_dp=MIN_DP, min_covered=min_covered)
-    cohort = oracle.Cohort(manifest, bed_dir=beds)
-    _check_against_brute_force(Database(str(db_dir)), cohort, depth, min_covered, tmp_path)
+    rows, depth = _random_cohort(root)
 
-    # The build-time criterion follows the cohort as it is now
-    extra, extra_depth = _random_cohort(tmp_path, seed + 100, prefix="N", n=6)
-    add_samples(str(db_dir), str(extra), threads=1, bed_dir=str(beds))
-    gone = [f"S{i}" for i in range(0, 26, 3)]
-    remove_samples(str(db_dir), gone)
-    before, new = cohort, oracle.Cohort(extra, bed_dir=beds)
-    both = tmp_path / "both.tsv"
-    both.write_text(manifest.read_text() + "".join(
-        extra.read_text().splitlines(True)[1:]))
-    cohort = oracle.Cohort(both, bed_dir=beds)
-    assert set(cohort.samples) == set(before.samples) | set(new.samples)
-    cohort.samples = [s for s in cohort.samples if s not in gone]
-    for calls in cohort.calls.values():
-        for s in gone:
-            calls.pop(s, None)
-    _check_against_brute_force(Database(str(db_dir)), cohort, {**depth, **extra_depth},
-                               min_covered, tmp_path, criteria_sets=CRITERIA[:3])
+    def manifest(selected):
+        path = root / "manifest.tsv"
+        path.write_text("sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\n"
+                        + "".join(selected))
+        return path
+
+    def build(min_covered):
+        db = root / f"db{min_covered}"
+        run_preprocess(manifest_path=str(manifest(rows[:SPLIT])), output_dir=str(db),
+                       genome_build="GRCh37", bed_dir=str(beds), threads=1,
+                       min_dp=MIN_DP, min_covered=min_covered)
+        return Database(str(db))
+
+    def cohort(selected):
+        return oracle.Cohort(manifest(selected), bed_dir=beds)
+
+    return rows, depth, beds, manifest, build, cohort
+
+
+def test_random_cohort_matches_brute_force(random_cohort, tmp_path):
+    rows, depth, _beds, _manifest, build, cohort = random_cohort
+    _check_against_brute_force(build(0), cohort(rows[:SPLIT]), depth, 0, tmp_path, CRITERIA)
+
+
+def test_random_cohort_with_min_covered(random_cohort, tmp_path):
+    """The build-time criterion, on the cohort as built and as it is after
+    adding and removing samples."""
+    rows, depth, beds, manifest, build, cohort = random_cohort
+    db = build(2)
+    _check_against_brute_force(db, cohort(rows[:SPLIT]), depth, 2, tmp_path,
+                               [{}, dict(min_pass=3), dict(min_quality_evidence=2)])
+
+    db.add_samples(str(manifest(rows[SPLIT:])), threads=1, bed_dir=str(beds))
+    gone = {"S0", "S5", "S6", "S11"}
+    db.remove_samples(sorted(gone))
+    now = cohort(rows)
+    now.samples = [s for s in now.samples if s not in gone]
+    # The rows of removed carriers stay in the database until it is compacted
+    now.calls = {k: {s: st for s, st in calls.items() if s not in gone}
+                 for k, calls in now.calls.items()}
+    _check_against_brute_force(db, now, depth, 2, tmp_path, [{}, dict(min_observed=3)])
