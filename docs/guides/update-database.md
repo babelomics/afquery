@@ -188,7 +188,7 @@ Some consequences:
 - The database directory needs free space for a second copy of the Parquet files that change. In the worst case (`--remove-samples`, or adding BED-based samples to a database built with `--min-covered`) that is all of `variants/`.
 - Only one update can run at a time. A second one fails with `Another update is running`.
 - Each operation of a combined command, and each manifest, is a separate update. If the second one fails, the first stays applied.
-- Programs that keep a `Database` object open must open it again after an update made by another process.
+- A `Database` object that was open during an update made by another process raises `InterruptedUpdateError` in the next query. Open the database again. A `query`, `dump` or `annotate` that was running fails in the same way: discard its output and repeat it. `--compact` does not cause this.
 
 !!! warning "Updates interrupted with 0.8.0 or earlier"
     Those releases could leave calls of samples that were never registered, and the next samples added inherited them. `--add-samples` now looks for such calls in the whole database first, and refuses to continue until `afquery update-db --db ./db/ --compact` removes them. If samples were already added afterwards with an older release, create the database again.

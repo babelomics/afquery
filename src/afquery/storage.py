@@ -81,6 +81,21 @@ def check_readable(db_dir: Path | str) -> None:
         )
 
 
+def file_state(db_dir: Path | str) -> tuple:
+    """Identity of the files that every change of a database replaces or rewrites.
+
+    It costs two calls to stat. manifest.json is missing while an update is applied.
+    """
+    state = []
+    for name in ("manifest.json", "metadata.sqlite"):
+        try:
+            st = os.stat(os.path.join(db_dir, name))
+            state.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            state.append(None)
+    return tuple(state)
+
+
 def bucket_id(pos: int) -> int:
     """Bucket owning `pos`."""
     return pos // BUCKET_SIZE

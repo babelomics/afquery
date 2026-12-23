@@ -73,6 +73,7 @@ def _parse_schema_version(s: str) -> tuple[int, ...]:
 class QueryEngine:
     def __init__(self, db_path: str):
         self._db = Path(db_path)
+        self._state = storage.file_state(self._db)
         storage.check_readable(self._db)
         self._manifest = json.loads((self._db / "manifest.json").read_text())
         self._genome_build = self._manifest["genome_build"]
@@ -177,18 +178,39 @@ class QueryEngine:
                 at_least[i] = at_least[i] | at_least[i + 1]
             self._padding_levels.append((capture_idx, paddings, at_least))
 
-        # Everything read above must belong together. Adding or removing samples, the only
-        # changes made of several files, moves at least one of these numbers.
+        # Everything read above must belong together
         storage.check_readable(self._db)
-        manifest = json.loads((self._db / "manifest.json").read_text())
-        if any(manifest.get(k) != self._manifest.get(k)
-               for k in ("sample_count", "next_sample_id")):
+        if storage.file_state(self._db) != self._state:
             raise storage.InterruptedUpdateError(
                 f"{self._db} was updated while it was being opened. Try again."
             )
 
         # Cache parquet glob patterns per chrom (avoids filesystem scan on every query)
         self._glob_cache: dict[str, str | None] = {}
+
+    def check_unchanged(self) -> None:
+        """Raise InterruptedUpdateError if the samples changed since this was created.
+
+        The samples and their metadata are kept in memory while the calls are read from
+        disk every time, so after an update made by somebody else they do not match.
+        """
+        state = storage.file_state(self._db)
+        if state == self._state:
+            return
+        storage.check_readable(self._db)
+        current = QueryEngine(str(self._db))
+
+        def contents(engine):
+            manifest = {k: v for k, v in engine._manifest.items() if k != "last_compact"}
+            return (manifest, engine._samples, engine._tech_map, engine._bitmaps,
+                    engine._sample_phenotypes)
+
+        if contents(current) != contents(self):
+            raise storage.InterruptedUpdateError(
+                f"{self._db} was updated after it was opened. Open it again, and discard "
+                "any output being written."
+            )
+        self._state = current._state    # only compacted
 
     # ------------------------------------------------------------------
     # Private helpers

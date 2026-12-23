@@ -300,6 +300,65 @@ def test_compact_of_an_older_release_does_no_harm(work, interrupted_db, tmp_path
             str(whole)).query_region(chrom, 1, 3_000_000)
 
 
+def _reads(database, tmp_path):
+    vcf = tmp_path / "in.vcf"
+    _vcf(vcf, SHARED)
+    return {
+        "query": lambda: database.query("chr1", 1500),
+        "query_batch": lambda: database.query_batch("chr1", [(1500, "A", "T")]),
+        "query_batch_multi": lambda: database.query_batch_multi([("chr1", 1500, "A", "T")]),
+        "query_region": lambda: database.query_region("chr1", 1, 2000),
+        "query_region_multi": lambda: database.query_region_multi([("chr1", 1, 2000)]),
+        "variant_info": lambda: database.variant_info("chr1", 1500),
+        "dump": lambda: database.dump(str(tmp_path / "out.csv"), n_workers=1),
+        "annotate_vcf": lambda: database.annotate_vcf(str(vcf), str(tmp_path / "out.vcf"),
+                                                      n_workers=1),
+        "info": database.info,
+    }
+
+
+@pytest.mark.parametrize("change", ["add", "remove", "metadata"])
+def test_open_database_refuses_after_an_update(work, db, tmp_path, change):
+    reads = _reads(Database(db), tmp_path)
+    for read in reads.values():
+        read()
+    if change == "add":
+        _add(work, db, "next.tsv")
+    elif change == "remove":
+        remove_samples(db, ["a"])
+    else:
+        update.update_sample_metadata(
+            db, [{"sample_name": "a", "field": "sex", "new_value": "male"}])
+    for name, read in reads.items():
+        with pytest.raises(storage.InterruptedUpdateError, match="Open it again"):
+            pytest.fail(f"{name}: {read()}")
+    for read in _reads(Database(db), tmp_path).values():
+        read()
+
+
+def test_open_database_works_after_compact(work, tmp_path):
+    db = tmp_path / "db"
+    shutil.copytree(work / "db_dirty", db)
+    database = Database(str(db))
+    before = database.query_region("chr1", 1, 3_000_000)
+    Database(str(db)).compact()
+    assert database.query_region("chr1", 1, 3_000_000) == before
+
+
+def test_update_during_a_query(work, db, monkeypatch):
+    from afquery.query import QueryEngine
+    database = Database(db)
+    original = QueryEngine.query_region
+
+    def query_region(self, *args):
+        remove_samples(db, ["a"])
+        return original(self, *args)
+
+    monkeypatch.setattr(QueryEngine, "query_region", query_region)
+    with pytest.raises(storage.InterruptedUpdateError, match="Open it again"):
+        database.query_region("chr1", 1, 3_000_000)
+
+
 def test_opening_a_database_during_an_update(work, db, monkeypatch):
     """The old manifest and the new samples must not be combined."""
     from afquery import query
