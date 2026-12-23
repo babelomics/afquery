@@ -2,11 +2,34 @@ import json
 import sqlite3
 from pathlib import Path
 
+from .intervals import frequency_bounds
 from .models import QueryParams, QueryResult, SampleCarrier, SampleFilter
 from .query import QueryEngine
 
 
+def _with_bounds(results: list[QueryResult], ci: bool) -> list[QueryResult]:
+    """Fill AF_CI_LOW, AF_CI_HIGH and FAF95 from the final AC and AN if ``ci``."""
+    if ci:
+        for r in results:
+            r.AF_CI_LOW, r.AF_CI_HIGH, r.FAF95 = frequency_bounds(r.AC, r.AN)
+    return results
+
+
 class Database:
+    """A database of allele frequencies.
+
+    The query methods and :meth:`annotate_vcf` take ``ci=True`` to add, for each
+    allele, the exact (Clopper-Pearson) 95 % confidence interval of AF
+    (``AF_CI_LOW``, ``AF_CI_HIGH``) and the filtering allele frequency at 95 %
+    confidence (``FAF95``). They are computed from the AC and AN reported, after
+    every filter and option, and are ``None`` where AN is 0.
+
+    They assume that the AN alleles are independent, which relatives, population
+    structure and inbreeding break. FAF95 is 0 when AC <= 1. It is computed over
+    the queried samples as one group, so it is not equivalent to the grpmax FAF
+    of gnomAD, which is computed per population.
+    """
+
     def __init__(self, db_path: str):
         self._path = Path(db_path)
         self._engine = QueryEngine(db_path)
@@ -48,13 +71,14 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
         params = QueryParams(chrom=chrom, pos=pos, filter=sf, ref=ref, alt=alt)
-        return self._engine.query(params)
+        return _with_bounds(self._engine.query(params), ci)
 
     def query_batch(
         self,
@@ -68,12 +92,13 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
-        return self._engine.query_batch(chrom, variants, sf)
+        return _with_bounds(self._engine.query_batch(chrom, variants, sf), ci)
 
     def query_batch_multi(
         self,
@@ -86,6 +111,7 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple chromosomes, preserving input order.
 
@@ -97,6 +123,8 @@ class Database:
             phenotype: Phenotype filter tokens. Use ``"^CODE"`` prefix to exclude.
             sex: ``"both"`` (default), ``"male"``, or ``"female"``.
             tech: Technology filter tokens. Use ``"^TECH"`` prefix to exclude.
+            ci: Fill ``AF_CI_LOW``, ``AF_CI_HIGH`` and ``FAF95`` in the results
+                (see :class:`Database`).
 
         Returns:
             List of :class:`~afquery.models.QueryResult` objects in input order
@@ -106,7 +134,7 @@ class Database:
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
-        return self._engine.query_batch_multi(variants, sf)
+        return _with_bounds(self._engine.query_batch_multi(variants, sf), ci)
 
     def query_region(
         self,
@@ -121,12 +149,13 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
-        return self._engine.query_region(chrom, start, end, sf)
+        return _with_bounds(self._engine.query_region(chrom, start, end, sf), ci)
 
     def variant_info(
         self,
@@ -177,6 +206,7 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple genomic regions (may span chromosomes).
 
@@ -185,6 +215,8 @@ class Database:
             phenotype: Phenotype filter tokens. Use ``"^CODE"`` prefix to exclude.
             sex: ``"both"`` (default), ``"male"``, or ``"female"``.
             tech: Technology filter tokens. Use ``"^TECH"`` prefix to exclude.
+            ci: Fill ``AF_CI_LOW``, ``AF_CI_HIGH`` and ``FAF95`` in the results
+                (see :class:`Database`).
 
         Returns:
             List of :class:`~afquery.models.QueryResult` objects sorted in
@@ -195,7 +227,7 @@ class Database:
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
-        return self._engine.query_region_multi(regions, sf)
+        return _with_bounds(self._engine.query_region_multi(regions, sf), ci)
 
     def dump(
         self,
@@ -245,13 +277,14 @@ class Database:
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
         exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> dict:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
             exclude_no_coverage,
         )
         from .annotate import annotate_vcf as _annotate
-        return _annotate(self._engine, input_vcf, output_vcf, sf, n_workers=n_workers)
+        return _annotate(self._engine, input_vcf, output_vcf, sf, n_workers=n_workers, ci=ci)
 
     def add_samples(
         self,

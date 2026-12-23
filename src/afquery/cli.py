@@ -66,8 +66,21 @@ def _parse_variants_file(path: str) -> list[tuple[str, int, str, str]]:
     return variants
 
 
-def _print_results(results, fmt: str) -> None:
-    """Print query results in the requested format."""
+_CI_FIELDS = ("AF_CI_LOW", "AF_CI_HIGH", "FAF95")
+
+
+def _format_bounds(result, digits: int) -> list[str]:
+    values = (getattr(result, name) for name in _CI_FIELDS)
+    return ["NA" if v is None else f"{v:.{digits}g}" for v in values]
+
+
+def _print_results(results, fmt: str, ci: bool = False) -> None:
+    """Print query results in the requested format.
+
+    With ``ci`` the frequency bounds go last. They are written with significant
+    digits rather than decimals, so that small values can be compared with
+    thresholds such as 1e-5.
+    """
     if fmt == "json":
         out = []
         for r in results:
@@ -80,6 +93,8 @@ def _print_results(results, fmt: str) -> None:
                 "N_HOM_REF": r.N_HOM_REF,
                 "N_FAIL": r.N_FAIL, "N_NO_COVERAGE": r.N_NO_COVERAGE,
             }
+            if ci:
+                entry.update({name: getattr(r, name) for name in _CI_FIELDS})
             out.append(entry)
         click.echo(json.dumps(out, indent=2))
     elif fmt == "tsv":
@@ -87,6 +102,8 @@ def _print_results(results, fmt: str) -> None:
             "chrom\tpos\tref\talt\tAC\tAN\tAF\tAC_REF\tn_eligible\t"
             "N_HET\tN_HOM_ALT\tN_HEMI\tN_HOM_REF\tN_FAIL\tN_NO_COVERAGE"
         )
+        if ci:
+            header = "\t".join([header, *_CI_FIELDS])
         click.echo(header)
         for r in results:
             af = f"{r.AF:.6f}" if r.AF is not None else "NA"
@@ -96,6 +113,8 @@ def _print_results(results, fmt: str) -> None:
                 f"{r.N_HET}\t{r.N_HOM_ALT}\t{r.N_HEMI}\t{r.N_HOM_REF}\t{r.N_FAIL}\t"
                 f"{r.N_NO_COVERAGE}"
             )
+            if ci:
+                line = "\t".join([line, *_format_bounds(r, 10)])
             click.echo(line)
     else:  # text
         if not results:
@@ -103,12 +122,17 @@ def _print_results(results, fmt: str) -> None:
             return
         for r in results:
             af = f"{r.AF:.4f}" if r.AF is not None else "NA"
-            click.echo(
+            line = (
                 f"{r.variant.chrom}:{r.variant.pos} {r.variant.ref}>{r.variant.alt}  "
                 f"AC={r.AC}  AN={r.AN}  AF={af}  AC_REF={r.AC_REF}  n_eligible={r.n_samples_eligible}  "
                 f"N_HET={r.N_HET}  N_HOM_ALT={r.N_HOM_ALT}  N_HEMI={r.N_HEMI}  "
                 f"N_HOM_REF={r.N_HOM_REF}  N_FAIL={r.N_FAIL}  N_NO_COVERAGE={r.N_NO_COVERAGE}"
             )
+            if ci:
+                line += "".join(
+                    f"  {name}={v}" for name, v in zip(_CI_FIELDS, _format_bounds(r, 6))
+                )
+            click.echo(line)
 
 
 def _print_carriers(carriers, variant_key, fmt: str) -> None:
@@ -180,6 +204,14 @@ _EXCLUDE_NO_COVERAGE_HELP = (
     "down and N_NO_COVERAGE is 0. This biases AF upwards. (default: false)"
 )
 
+_CI_HELP = (
+    "Add the 95% Clopper-Pearson confidence interval of AF (AF_CI_LOW, AF_CI_HIGH) and the "
+    "filtering allele frequency at 95% confidence (FAF95), from the reported AC and AN. "
+    "They assume independent alleles, so relatives or population structure make them too "
+    "narrow. FAF95 is 0 if AC <= 1, and is not equivalent to the gnomAD grpmax FAF, which is "
+    "computed per population. (default: false)"
+)
+
 _CLI_HELP = f"""\
 AFQuery v{__version__} — bitmap-indexed allele frequency engine for local genomic cohorts.
 
@@ -210,10 +242,11 @@ def cli():
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only — created with --min-dp/--min-gq). (default: 0 = disabled)")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
 @click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
+@click.option("--ci", is_flag=True, default=False, help=_CI_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
           min_pass, min_observed, min_quality_evidence, fail_as_ref,
-          exclude_no_coverage, no_warn):
+          exclude_no_coverage, ci, no_warn):
     """Query allele frequencies.
 
     Exactly one of --locus, --region, or --from-file must be provided:
@@ -244,7 +277,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             ref=ref, alt=alt, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-            exclude_no_coverage=exclude_no_coverage,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
     elif region is not None:
         chrom, start, end = _parse_region(region)
@@ -253,7 +286,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-            exclude_no_coverage=exclude_no_coverage,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
     else:
         variants = _parse_variants_file(from_file)
@@ -262,10 +295,10 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-            exclude_no_coverage=exclude_no_coverage,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
 
-    _print_results(results, fmt)
+    _print_results(results, fmt, ci)
 
 
 @cli.command("variant-info")
@@ -332,10 +365,11 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only) (default: 0).")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
 @click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
+@click.option("--ci", is_flag=True, default=False, help=_CI_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
              min_pass, min_observed, min_quality_evidence, fail_as_ref,
-             exclude_no_coverage, no_warn):
+             exclude_no_coverage, ci, no_warn):
     """Annotate a VCF with allele frequency INFO fields.
 
     The following INFO fields are added to each variant:
@@ -353,6 +387,13 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
       AFQUERY_N_FAIL      samples with a failed call: FILTER!=PASS or a genotype
                           inconsistent with ploidy (per site)
       AFQUERY_N_NO_COVERAGE  eligible samples lacking coverage evidence (per ALT)
+
+    With --ci, also:
+
+    \b
+      AFQUERY_AF_CI_LOW   lower bound of the 95% confidence interval of AF (per ALT)
+      AFQUERY_AF_CI_HIGH  upper bound of the 95% confidence interval of AF (per ALT)
+      AFQUERY_FAF95       filtering allele frequency at 95% confidence (per ALT)
     """
     if no_warn:
         import warnings
@@ -366,7 +407,7 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
         tech=_expand_tokens(tech), n_workers=threads,
         min_pass=min_pass, min_observed=min_observed,
         min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-        exclude_no_coverage=exclude_no_coverage,
+        exclude_no_coverage=exclude_no_coverage, ci=ci,
     )
     click.echo(
         f"Annotated {stats['n_annotated']} variants "

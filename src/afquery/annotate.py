@@ -7,6 +7,7 @@ from pyroaring import BitMap
 from . import storage
 from .bitmaps import deserialize
 from .constants import normalize_chrom
+from .intervals import frequency_bounds
 from .models import AfqueryWarning, SampleFilter
 from .query import VariantStats
 
@@ -17,14 +18,22 @@ _NO_STATS = VariantStats(AC=0, AN=0, N_HET=0, N_HOM_ALT=0, N_HEMI=0,
                          N_HOM_REF=0, N_FAIL=0, N_NO_COVERAGE=0, AC_REF=0)
 
 
+def _format_floats(values) -> str:
+    return ",".join("." if v is None else "%.10g" % v for v in values)
+
+
 def _compute_chunk_annotations(
     db_path: str,
     chrom: str,
     bucket_id: int,
     records: list[tuple[int, str, list[str]]],
     sf: SampleFilter,
-) -> dict[tuple[int, str, str], tuple[bool, VariantStats]]:
+    ci: bool = False,
+) -> tuple[dict[tuple[int, str, str], tuple[bool, VariantStats]], dict[tuple[int, int], tuple]]:
     """Compute per-variant stats as {(pos, ref, alt): (in_parquet, VariantStats)}.
+
+    The second value holds the frequency bounds of each distinct (AC, AN) pair
+    in the chunk, or is empty without ``ci``.
 
     No cyvcf2 dependency — safe to run in a subprocess worker.
     """
@@ -131,7 +140,11 @@ def _compute_chunk_annotations(
                 )
                 result[key] = (False, s)
 
-    return result
+    bounds: dict[tuple[int, int], tuple] = {}
+    if ci:
+        pairs = {(s.AC, s.AN) for _, s in result.values()}
+        bounds = {pair: frequency_bounds(*pair) for pair in pairs}
+    return result, bounds
 
 
 def annotate_vcf(
@@ -140,12 +153,20 @@ def annotate_vcf(
     output_vcf: str,
     sf: SampleFilter,
     n_workers: int | None = None,
+    ci: bool = False,
 ) -> dict:
     """Annotate a VCF with AFQUERY_* INFO fields: AC, AN, AF, AC_REF and the genotype counts.
 
     AFQUERY_AC_REF is a per-position value, equal to AN minus the AC of every
     allele stored in the database at the position, including alleles the
     record does not list.
+
+    With ``ci``, AFQUERY_AF_CI_LOW, AFQUERY_AF_CI_HIGH and AFQUERY_FAF95 are added
+    after them, computed from the AC and AN written for each alt allele. They
+    assume independent alleles. FAF95 is 0 when AC <= 1, and is not equivalent to
+    the grpmax FAF of gnomAD, which is computed per population. Like AF, they are
+    missing (``.``) where AN is 0. Floats are written with 10 significant digits;
+    htslib-based readers load them in single precision (relative error 6e-8).
 
     Returns a summary dict: {"n_variants": int, "n_annotated": int, "n_uncovered": int}.
     """
@@ -218,6 +239,21 @@ def annotate_vcf(
         "Description": "Count of eligible samples whose tech lacks evidence at this "
                        "position (excluded from N_HOM_REF) per alt allele",
     })
+    if ci:
+        for bound in ("LOW", "HIGH"):
+            vcf.add_info_to_header({
+                "ID": f"AFQUERY_AF_CI_{bound}", "Number": "A", "Type": "Float",
+                "Description": f"{'Lower' if bound == 'LOW' else 'Upper'} bound of the 95% "
+                               "Clopper-Pearson confidence interval of AFQUERY_AF, "
+                               "assuming independent alleles",
+            })
+        vcf.add_info_to_header({
+            "ID": "AFQUERY_FAF95", "Number": "A", "Type": "Float",
+            "Description": "Filtering allele frequency at 95% confidence over the eligible "
+                           "samples as one group, assuming independent alleles; 0 if "
+                           "AFQUERY_AC is 0 or 1. Not equivalent to the gnomAD grpmax FAF, "
+                           "which is computed per population",
+        })
     writer = cyvcf2.Writer(output_vcf, vcf)
 
     for variant in vcf:
@@ -246,11 +282,11 @@ def annotate_vcf(
 
     logger.debug("[annotate] Using %d worker(s) for %d chunk(s).", effective, len(work_order))
 
-    unit_annotations: dict[tuple[str, int], dict] = {}
+    unit_annotations: dict[tuple[str, int], tuple[dict, dict]] = {}
     if effective == 1:
         for chrom, bucket in work_order:
             unit_annotations[(chrom, bucket)] = _compute_chunk_annotations(
-                db_path, chrom, bucket, query_buffers[(chrom, bucket)], sf
+                db_path, chrom, bucket, query_buffers[(chrom, bucket)], sf, ci,
             )
             logger.debug("  [annotate] chunk %s/bucket_%d: done", chrom, bucket)
     else:
@@ -258,7 +294,7 @@ def annotate_vcf(
             futures = {
                 executor.submit(
                     _compute_chunk_annotations,
-                    db_path, chrom, bucket, query_buffers[(chrom, bucket)], sf,
+                    db_path, chrom, bucket, query_buffers[(chrom, bucket)], sf, ci,
                 ): (chrom, bucket)
                 for chrom, bucket in work_order
             }
@@ -270,7 +306,7 @@ def annotate_vcf(
     # Phase 3: write annotated records in VCF input order
     stats = {"n_variants": 0, "n_annotated": 0, "n_uncovered": 0}
     for (chrom, bucket) in work_order:
-        ann = unit_annotations[(chrom, bucket)]
+        ann, bounds = unit_annotations[(chrom, bucket)]
         for variant in variant_buffers[(chrom, bucket)]:
             pos = variant.POS
             stats["n_variants"] += 1
@@ -313,9 +349,7 @@ def annotate_vcf(
             # cyvcf2 Number=A fields must be set as comma-separated strings
             variant.INFO["AFQUERY_AC"] = ",".join(str(v) for v in ac_list)
             variant.INFO["AFQUERY_AN"] = AN
-            variant.INFO["AFQUERY_AF"] = ",".join(
-                "." if v is None else "%.10g" % v for v in af_list
-            )
+            variant.INFO["AFQUERY_AF"] = _format_floats(af_list)
             variant.INFO["AFQUERY_AC_REF"] = AC_REF
             variant.INFO["AFQUERY_N_HET"] = ",".join(str(v) for v in n_het_list)
             variant.INFO["AFQUERY_N_HOM_ALT"] = ",".join(str(v) for v in n_hom_alt_list)
@@ -323,6 +357,10 @@ def annotate_vcf(
             variant.INFO["AFQUERY_N_HOM_REF"] = ",".join(str(v) for v in n_hom_ref_list)
             variant.INFO["AFQUERY_N_FAIL"] = N_FAIL
             variant.INFO["AFQUERY_N_NO_COVERAGE"] = ",".join(str(v) for v in n_no_cov_list)
+            if ci:
+                per_alt = [bounds[(ac, AN)] for ac in ac_list]
+                for name, values in zip(("AF_CI_LOW", "AF_CI_HIGH", "FAF95"), zip(*per_alt)):
+                    variant.INFO[f"AFQUERY_{name}"] = _format_floats(values)
             if any_found:
                 stats["n_annotated"] += 1
             writer.write_record(variant)

@@ -1,10 +1,14 @@
 """Confidence bounds for allele frequencies, computed from AC and AN.
 
-Two quantities are provided:
+Two quantities are provided, and :func:`frequency_bounds` returns both:
 
 * :func:`clopper_pearson` -- the exact (Clopper-Pearson) binomial confidence
   interval of ``AC / AN``.
 * :func:`faf95` -- the filtering allele frequency at 95 % confidence.
+
+Both treat the ``AN`` alleles as independent draws. Relatives in the cohort,
+population structure and inbreeding (the two alleles of a homozygote) break that
+assumption, and the true uncertainty is then larger than the bounds suggest.
 
 Both are written in pure Python so that no numerical library is needed at run
 time. The quantiles are found by Newton iteration on ``log(tail probability)``
@@ -20,7 +24,7 @@ from math import exp, expm1, lgamma, log, log1p, pi, sqrt
 from operator import index
 from statistics import NormalDist
 
-__all__ = ["clopper_pearson", "faf95"]
+__all__ = ["clopper_pearson", "faf95", "frequency_bounds"]
 
 _CACHE_SIZE = 1 << 17
 _EPS = 1e-16
@@ -69,6 +73,10 @@ def faf95(ac: int, an: int) -> float | None:
     ``ac`` or more alleles, ``P(X >= ac)`` with ``X ~ Poisson(an * f)``, does
     not exceed 0.05. It equals ``chi2.ppf(0.05, 2 * ac) / (2 * an)``.
 
+    The value refers to the samples the counts come from, taken as one group. It
+    is not equivalent to the grpmax FAF of gnomAD, which is the highest of the
+    values computed separately for each genetic ancestry group.
+
     Args:
         ac: Allele count, ``0 <= ac <= an``.
         an: Allele number (called alleles).
@@ -92,6 +100,20 @@ def faf95(ac: int, an: int) -> float | None:
     if ac <= 1:
         return 0.0
     return _poisson_mean_bound(ac) / an
+
+
+def frequency_bounds(
+    ac: int, an: int
+) -> tuple[float | None, float | None, float | None]:
+    """``(low, high, faf95)``: 95 % Clopper-Pearson interval and FAF95.
+
+    All three are ``None`` where there is no frequency to bound: ``an == 0``, or
+    ``ac > an``. The latter only arises from input VCFs that repeat a record with
+    different genotypes for the same sample, and must not abort a whole query.
+    """
+    if an == 0 or ac > an:
+        return None, None, None
+    return (*clopper_pearson(ac, an), faf95(ac, an))
 
 
 def _check_counts(ac: int, an: int) -> tuple[int, int]:
