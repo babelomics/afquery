@@ -89,7 +89,7 @@ bcftools norm \
     --targets "${TARGETS}" | \
 bcftools +setGT -- \
     -n . \
-    -i 'FILTER!="PASS"' \
+    -i 'FILTER!="PASS" && FILTER!="."' \
     -t q | \
 bcftools view \
     -e 'GT="0" || GT="0/0"' \
