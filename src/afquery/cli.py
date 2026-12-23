@@ -606,14 +606,14 @@ def version_set(db, new_version):
 
 
 @cli.command("create-db")
-@click.option("--manifest",     required=True, help="Path to TSV manifest file.")
+@click.option("--manifest",     required=True, help="Path to TSV manifest file. An optional padding_bp column adds, per sample, that many bases to each side of the capture regions (default 0; samples of one technology may differ; values above 0 are an error for WGS).")
 @click.option("--output-dir",   required=True, help="Path to output database directory.")
 @click.option("--genome-build", required=True, type=click.Choice(["GRCh37", "GRCh38"]), help="Reference genome build. Options: GRCh37, GRCh38.")
 @click.option("--threads",      default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--build-threads", default=None, type=int, help="Max parallel workers for the build phase. (default: min(cpu_count, n_buckets))")
 @click.option("--build-memory", default="2GB", help="DuckDB memory limit per build worker. Increase for WGS or dense regions. (default: 2GB)")
 @click.option("--tmp-dir",      default=None, help="Temporary directory for intermediate files. (default: {output_dir}/.tmp_preprocess)")
-@click.option("--bed-dir",      default=None, help="Directory containing BED files for WES technologies.")
+@click.option("--bed-dir",      default=None, help="Directory with one <tech_name>.bed per non-WGS technology. The padding_bp of each sample widens these regions.")
 @click.option("--force", is_flag=True, default=False, help="Delete any partial results and restart from scratch. (default: False)")
 @click.option("--db-version", "db_version", default="1.0", help="Version label for this database. (default: 1.0)")
 @click.option("--min-dp",      default=0,   type=int,   help="Phase 2: minimum FORMAT/DP for a carrier to count as quality evidence. (default: 0 = disabled)")
@@ -663,7 +663,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
 @click.option("--operator-note",  default=None, help="Free-text note appended to each changelog entry for this update.")
 @click.option("--threads",        default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--tmp-dir",        default=None, help="Temporary directory for intermediate files. (default: system temp)")
-@click.option("--bed-dir",        default=None, help="Directory containing BED files for WES technologies.")
+@click.option("--bed-dir",        default=None, help="Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning.")
 @click.option("--db-version", "db_version", default=None, help="New version label after update. (default: auto-increment current version)")
 @click.option("--verbose", "-v",  is_flag=True, help="Verbose output with per-item progress. (default: false)")
 def update_db_command(
