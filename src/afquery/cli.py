@@ -7,7 +7,7 @@ import click
 from afquery import __version__
 
 from .database import Database
-from .storage import InterruptedUpdateError
+from .storage import InterruptedUpdateError, UpdateError
 
 
 def _expand_tokens(values: tuple[str, ...]) -> list[str]:
@@ -222,12 +222,12 @@ technology) without rescanning VCFs.
 
 
 class _Cli(click.Group):
-    """Report an unfinished update as an error message instead of a traceback."""
+    """Report an unfinished or failed update as an error message instead of a traceback."""
 
     def invoke(self, ctx):
         try:
             return super().invoke(ctx)
-        except InterruptedUpdateError as e:
+        except (InterruptedUpdateError, UpdateError) as e:
             click.echo(f"Error: {e}", err=True)
             raise SystemExit(1)
 
@@ -726,7 +726,6 @@ def update_db_command(
         update_sample_metadata as _update_metadata,
         parse_updates_tsv,
         recover_update,
-        UpdateError,
     )
     from .preprocess.manifest import ManifestError
     from .preprocess.ingest import IngestError

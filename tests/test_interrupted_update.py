@@ -1,4 +1,5 @@
 """An interrupted update must leave a database that answers right or not at all."""
+import errno
 import json
 import os
 import shutil
@@ -222,6 +223,76 @@ def test_unwritable_directory_is_reported_before_changing_anything(
         path.chmod(0o755)
     assert _contents(db) == before
     _add(work, db)
+
+
+OPERATIONS = {
+    "remove": ["update-db", "--remove-samples", "a"],
+    "metadata": ["update-db", "--update-sample", "a", "--set-sex", "male"],
+    "compact": ["update-db", "--compact"],
+    "version": ["version", "set", "7"],
+}
+
+
+def _fails_cleanly(db, args, expected=""):
+    before = Database(db).query_region("chr1", 1, 3_000_000)
+    result = CliRunner().invoke(cli, [*args, "--db", db])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result
+    assert result.output.splitlines()[-1].startswith("Error: ") and expected in result.output
+    return before
+
+
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_full_disk_is_reported(work, tmp_path, monkeypatch, operation):
+    db = str(tmp_path / "db")
+    shutil.copytree(work / "db_dirty", db)
+    names = {p for p in _contents(db)}
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(transaction.os, "fsync", fail)
+        before = _fails_cleanly(db, OPERATIONS[operation], "No space left on device")
+    assert set(_contents(db)) == names    # no temporary files
+    assert Database(db).query_region("chr1", 1, 3_000_000) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+@pytest.mark.parametrize("operation", OPERATIONS)
+def test_read_only_database_is_reported(work, tmp_path, operation):
+    db = tmp_path / "db"
+    shutil.copytree(work / "db_dirty", db)
+    paths = [db, *db.rglob("*")]
+    try:
+        for writable in ((), (db / "metadata.sqlite", db)):    # all, or only variants/
+            if writable and operation in ("metadata", "version"):
+                continue
+            for p in paths:
+                p.chmod((0o755 if p.is_dir() else 0o644) if p in writable
+                        else (0o555 if p.is_dir() else 0o444))
+            _fails_cleanly(str(db), OPERATIONS[operation])
+    finally:
+        for p in paths:
+            p.chmod(0o755 if p.is_dir() else 0o644)
+
+
+def test_full_disk_while_recovering(work, interrupted_db, monkeypatch):
+    def fail(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as m:
+        m.setattr(transaction, "_apply", fail)
+        result = CliRunner().invoke(cli, ["update-db", "--db", interrupted_db, "--recover"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "disk is full" in result.output and "--recover" in result.output
+    assert recover_update(interrupted_db)
+
+
+def test_compact_deletes_files_left_by_another(db):
+    leftover = Path(db, "variants", "chr1", "bucket_0.parquet.tmp")
+    leftover.write_text("")
+    Database(db).compact()
+    assert not leftover.exists()
 
 
 def test_updates_exclude_each_other(work, db, monkeypatch):

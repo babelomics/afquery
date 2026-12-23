@@ -25,7 +25,9 @@ from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_t
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
-from .transaction import StagedUpdate, UpdateError, exclusive_access, recover_update, staged_update
+from .transaction import (
+    StagedUpdate, UpdateError, exclusive_access, recover_update, replacing, staged_update,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +81,8 @@ def _update_manifest(
         with open(out_path, "w") as f:
             json.dump(manifest, f, indent=2)
         return
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
+    with replacing(path) as tmp_path, open(tmp_path, "w") as f:
         json.dump(manifest, f, indent=2)
-    os.replace(tmp_path, path)
 
 
 def _get_next_sample_id(con: sqlite3.Connection) -> int:

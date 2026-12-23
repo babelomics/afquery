@@ -1,6 +1,5 @@
 import json
 import logging
-import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +11,7 @@ from pyroaring import BitMap
 from .. import storage
 from ..bitmaps import deserialize, serialize
 from .build import PARQUET_SCHEMA
-from .transaction import exclusive_access, fsync_file
+from .transaction import exclusive_access, replacing
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +42,10 @@ def compact_database(db_path: Path) -> dict:
         # Get active sample IDs from SQLite
         rows = con.execute("SELECT sample_id FROM samples").fetchall()
         active_ids = BitMap([r[0] for r in rows])
+
+        # Left by a compaction that was killed
+        for leftover in variants_dir.rglob("*.parquet.tmp"):
+            leftover.unlink()
 
         # Collect all parquet files (flat + partitioned buckets)
         all_parquets: list[Path] = list(storage.iter_variant_parquets(variants_dir))
@@ -130,10 +133,8 @@ def compact_database(db_path: Path) -> dict:
                 schema=PARQUET_SCHEMA,
             )
 
-            tmp_path = str(parquet_file) + ".tmp"
-            pq.write_table(new_table, tmp_path)
-            fsync_file(tmp_path)
-            os.replace(tmp_path, str(parquet_file))
+            with replacing(parquet_file) as tmp_path:
+                pq.write_table(new_table, tmp_path)
             files_rewritten += 1
             rows_removed_this_file = len(table) - len(keep_indices)
             logger.debug("  [compact] %s: %d row(s) kept, %d removed (rewritten)",
@@ -148,10 +149,8 @@ def compact_database(db_path: Path) -> dict:
         manifest_path = db_path / "manifest.json"
         manifest = json.loads(manifest_path.read_text())
         manifest["last_compact"] = datetime.now(timezone.utc).isoformat()
-        tmp_path = str(manifest_path) + ".tmp"
-        with open(tmp_path, "w") as f:
+        with replacing(manifest_path) as tmp_path, open(tmp_path, "w") as f:
             json.dump(manifest, f, indent=2)
-        os.replace(tmp_path, str(manifest_path))
 
         # Append changelog entry
         con.execute(

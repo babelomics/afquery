@@ -62,6 +62,10 @@ class InterruptedUpdateError(RuntimeError):
     """The database cannot be read because an update of it has not finished."""
 
 
+class UpdateError(RuntimeError):
+    """A change of the database that could not be made."""
+
+
 def update_pending(db_dir: Path | str) -> bool:
     """True while the files of a committed update are being put in place."""
     return os.path.exists(os.path.join(db_dir, READY_DIR))

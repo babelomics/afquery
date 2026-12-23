@@ -475,18 +475,15 @@ class Database:
 
     def set_db_version(self, version: str) -> None:
         """Set the db_version label in manifest.json atomically."""
-        import os
         from datetime import datetime, timezone
-        from .preprocess.transaction import exclusive_access
+        from .preprocess.transaction import exclusive_access, replacing
         manifest_path = self._path / "manifest.json"
         with exclusive_access(self._path) as con:
             manifest = json.loads(manifest_path.read_text())
             old_version = manifest.get("db_version", "unknown")
             manifest["db_version"] = version
-            tmp_path = str(manifest_path) + ".tmp"
-            with open(tmp_path, "w") as f:
+            with replacing(manifest_path) as tmp_path, open(tmp_path, "w") as f:
                 json.dump(manifest, f, indent=2)
-            os.replace(tmp_path, str(manifest_path))
             # Log to changelog
             con.execute(
                 "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",

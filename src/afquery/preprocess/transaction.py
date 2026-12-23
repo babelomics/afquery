@@ -26,6 +26,7 @@ the database meanwhile, which deletes the calls of samples not registered in it.
 """
 
 import contextlib
+import errno
 import logging
 import os
 import shutil
@@ -35,6 +36,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from .. import storage
+from ..storage import UpdateError
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +44,8 @@ METADATA = "metadata.sqlite"
 MANIFEST = "manifest.json"
 
 
-class UpdateError(RuntimeError):
-    pass
+# Conditions that whoever runs the update can correct, unlike a bug
+_WRITE_ERRORS = {errno.ENOSPC, errno.EDQUOT, errno.EFBIG, errno.EROFS, errno.EACCES, errno.EPERM}
 
 
 def fsync_file(path: Path | str) -> None:
@@ -60,6 +62,20 @@ def _fsync_dir(path: Path) -> None:
     # killed process, only after a power cut
     with contextlib.suppress(OSError):
         fsync_file(path)
+
+
+@contextlib.contextmanager
+def replacing(path: Path | str) -> Iterator[str]:
+    """Give a temporary path to write, which replaces ``path`` once complete."""
+    tmp_path = f"{path}.tmp"
+    try:
+        yield tmp_path
+        fsync_file(tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
 
 
 def _check_writable(directory: Path) -> None:
@@ -103,6 +119,15 @@ def exclusive_access(db_dir: str | Path) -> Iterator[sqlite3.Connection]:
             logger.warning("[update] Completed an update that had been interrupted.")
         shutil.rmtree(db / storage.STAGING_DIR, ignore_errors=True)
         yield con
+    except (OSError, sqlite3.OperationalError) as exc:
+        if isinstance(exc, OSError) and exc.errno not in _WRITE_ERRORS:
+            raise
+        if storage.update_pending(db):
+            message = (f"The update is ready but its files could not be put in place: {exc}. "
+                       f"Correct it first. {storage.recovery_hint(db)}")
+        else:
+            message = f"{exc}. The update was not completed. The database is still valid."
+        raise UpdateError(message) from exc
     finally:
         con.close()
 
@@ -169,11 +194,6 @@ class StagedUpdate:
             # already completed this one, there is nothing to report.
             if storage.update_pending(self._db):
                 raise
-        except (OSError, sqlite3.Error) as exc:
-            raise UpdateError(
-                f"The update is ready but its files could not be put in place: {exc}. "
-                f"{storage.recovery_hint(self._db)}"
-            ) from exc
 
 
 @contextlib.contextmanager
