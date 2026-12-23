@@ -28,6 +28,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -57,6 +58,18 @@ def _fsync_dir(path: Path) -> None:
     # killed process, only after a power cut
     with contextlib.suppress(OSError):
         fsync_file(path)
+
+
+def _check_writable(directory: Path) -> None:
+    """Raise UpdateError if files cannot be created in a directory, if it exists."""
+    if not directory.exists():
+        return
+    try:
+        # Not os.access, which knows nothing about quotas or read-only mounts
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".afquery_"):
+            pass
+    except OSError as exc:
+        raise UpdateError(f"Cannot write in {directory}: {exc.strerror}") from exc
 
 
 def _lock(con: sqlite3.Connection) -> None:
@@ -110,6 +123,9 @@ class StagedUpdate:
     def __init__(self, db: Path, lock: sqlite3.Connection):
         self._db = db
         self._lock = lock
+        # Found out now rather than after hours of ingestion
+        for directory in (db, db / "variants", db / "capture"):
+            _check_writable(directory)
         self._staging = db / storage.STAGING_DIR
         self._staging.mkdir()
         # Not with shutil: see exclusive_access about other descriptors
@@ -134,6 +150,10 @@ class StagedUpdate:
         """Make the update permanent and put its files in place."""
         self.con.commit()
         self.con.close()
+        # Failing after the rename below would leave the database unreadable until
+        # somebody corrects the permissions and completes the update
+        for path in {self._db / p.relative_to(self._staging).parent for p in _files(self._staging)}:
+            _check_writable(path)
         for path in _files(self._staging):
             fsync_file(path)
         for path in [p for p in self._staging.rglob("*") if p.is_dir()] + [self._staging]:

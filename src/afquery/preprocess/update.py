@@ -817,17 +817,16 @@ def add_samples(
         for i, ps in enumerate(samples_raw):
             new_samples[i].tech_id = tech_name_to_id[ps.tech_name]
 
-        # Read before ingest, so an unreadable index is not found after merging variants
-        padded_indices: dict[str, CaptureIndex] = {}
+        # Before ingest, so an unreadable index is not found after hours of work
         for tech_id in sorted({s.tech_id for s in new_samples if s.padding_bp > 0}):
             name = f"capture/tech_{tech_id}.pickle"
-            path = str(staged.path(name))
-            if not os.path.exists(path):
-                path = os.path.join(db_dir, name)
+            new_path = str(staged.path(name))
+            path = new_path if os.path.exists(new_path) else os.path.join(db_dir, name)
             try:
-                padded_indices[name] = CaptureIndex.load(path)
+                index = CaptureIndex.load(path)
             except Exception as exc:
                 raise UpdateError(f"Cannot read capture index {path}: {exc}") from exc
+            index.save_for_padded_samples(new_path)
 
         vcf_paths = [ps.vcf_path for ps in samples_raw]
 
@@ -922,8 +921,6 @@ def add_samples(
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("add_samples", ingested_at, sample_names_json, f"{len(new_samples)} samples added"),
         )
-        for name, index in padded_indices.items():
-            index.save_for_padded_samples(str(staged.path(name)))
         # sample_count is the number of samples the database holds, which is not
         # the next free id once anything has been removed.
         sample_count = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]

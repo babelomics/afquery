@@ -13,6 +13,7 @@ from click.testing import CliRunner
 from pyroaring import BitMap
 
 import afquery.preprocess.transaction as transaction
+import afquery.preprocess.update as update
 from afquery import storage
 from afquery.bitmaps import deserialize, serialize
 from afquery.cli import cli
@@ -192,6 +193,29 @@ def test_failed_update_leaves_every_file_as_it_was(work, db, monkeypatch):
     with pytest.raises(ZeroDivisionError):
         remove_samples(db, ["a"])
     assert _contents(db) == before
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+@pytest.mark.parametrize("directory", ["capture", "variants", "variants/chr2", "."])
+def test_unwritable_directory_is_reported_before_changing_anything(
+        work, db, monkeypatch, directory):
+    before = _contents(db)
+    ingested = []
+    original = update.ingest_all
+    monkeypatch.setattr(update, "ingest_all", lambda *a, **k: (ingested.append(1), original(*a, **k)))
+    path = Path(db, directory)
+    path.chmod(0o555)
+    try:
+        with pytest.raises(UpdateError, match="Cannot write"):
+            _add(work, db)
+        # Every chromosome is only known after reading the VCFs
+        assert bool(ingested) == (directory == "variants/chr2")
+        with pytest.raises(UpdateError, match="Cannot write"):
+            remove_samples(db, ["a"])
+    finally:
+        path.chmod(0o755)
+    assert _contents(db) == before
+    _add(work, db)
 
 
 def test_updates_exclude_each_other(work, db, monkeypatch):
