@@ -7,7 +7,7 @@ from afquery.database import Database
 from afquery.preprocess.build import build_all_parquets, consolidate_temp_files, get_chroms_in_temp_files
 
 from test_preprocess import _write_parquet
-from test_variant_info import _build_db
+from test_variant_info import _build_db, _write_vcf
 
 REAL_CONNECT = duckdb.connect
 RECORDS = [("chr1", 5000, "G", "A", "0/1"), ("chr2", 7000, "C", "T", "0/1")]
@@ -77,3 +77,18 @@ def test_build_is_limited_when_connecting(opened, tmp_path):
     build_all_parquets(str(tmp_path), str(tmp_path / "variants"), n_workers=1,
                        consolidated_path=consolidated)
     assert opened[2:] == [1]
+
+
+def test_update_is_limited_when_connecting(opened, tmp_path):
+    from afquery.preprocess.update import add_samples
+
+    db = _build_db(tmp_path, [("S0", "female", "WGS", RECORDS)])
+    _write_vcf(tmp_path / "S1.vcf", "S1", RECORDS)
+    manifest = tmp_path / "add.tsv"
+    manifest.write_text("sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\n"
+                        f"S1\tmale\tWGS\t{tmp_path / 'S1.vcf'}\tE11.9\n")
+    del opened[:]
+    add_samples(str(db._path), str(manifest), threads=2)
+    assert opened == [2, 2, 2]  # the chromosomes found, then one merge for each
+    [r] = Database(str(db._path)).query("chr1", 5000)
+    assert (r.AC, r.AN) == (2, 4)

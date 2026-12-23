@@ -10,7 +10,6 @@ import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pyroaring import BitMap
@@ -290,6 +289,7 @@ def _merge_chromosome_parquet(
     coverage_filter: dict | None = None,
     wes_tech_bitmaps: dict[int, BitMap] | None = None,
     layout: str | None = None,
+    threads: int | None = None,
 ) -> tuple[int, int]:
     """Merge new temp files into a chromosome's variant store, staging the result.
 
@@ -327,7 +327,7 @@ def _merge_chromosome_parquet(
         ", list(dp ORDER BY sample_id), list(gq ORDER BY sample_id), list(qual ORDER BY sample_id)"
         if new_has_quality else ""
     )
-    con = duckdb.connect()
+    con = storage.connect(threads)
     try:
         rows = con.execute(
             f"""
@@ -848,7 +848,7 @@ def add_samples(
                        n_workers=effective_threads)
 
             # 10. Collect chroms from new temp files
-            chroms = get_chroms_in_temp_files(work_dir)
+            chroms = get_chroms_in_temp_files(work_dir, effective_threads)
 
             # Phase 2: build WES tech bitmaps from CURRENT DB state (existing + new samples)
             # so that filtered_bitmap recomputation uses the merged cohort.
@@ -894,6 +894,7 @@ def add_samples(
                     coverage_filter=coverage_filter,
                     wes_tech_bitmaps=wes_tech_bitmaps or None,
                     layout=layout,
+                    threads=effective_threads,
                 )
                 total_new += n
                 total_updated += u

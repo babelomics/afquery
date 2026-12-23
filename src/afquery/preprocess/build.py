@@ -108,14 +108,14 @@ def _get_chroms_from_consolidated(path: str) -> list[str]:
         return _get_chroms_from_file(path)
 
 
-def get_chroms_in_temp_files(tmp_dir: str) -> list[str]:
+def get_chroms_in_temp_files(tmp_dir: str, threads: int | None = None) -> list[str]:
     """SELECT DISTINCT chrom from all sample_*.parquet in tmp_dir."""
     parquet_files = glob_module.glob(os.path.join(tmp_dir, "sample_*.parquet"))
     if not parquet_files:
         return []
 
     glob_pattern = os.path.join(tmp_dir, "sample_*.parquet").replace("'", "''")
-    con = storage.connect(storage.SCAN_THREADS)
+    con = storage.connect(min(threads or storage.SCAN_THREADS, storage.SCAN_THREADS))
     con.execute("SET enable_progress_bar=false")
     try:
         rows = con.execute(
