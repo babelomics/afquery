@@ -12,7 +12,7 @@ from .bitmaps import deserialize
 from .capture import (
     CaptureIndex, describe_capture_problem, load_capture_indices, load_sample_padding,
 )
-from .constants import normalize_chrom, ALL_CHROMS, CHROM_ORDER
+from .constants import normalize_allele, normalize_chrom, ALL_CHROMS, CHROM_ORDER
 from .models import AfqueryWarning, QueryParams, QueryResult, SampleCarrier, VariantKey, Sample, Technology, SampleFilter
 from .ploidy import classify_carriers, is_par, split_ploidy
 
@@ -773,9 +773,9 @@ class QueryEngine:
             )
             results.append(self._make_result(chrom, pos, ref, alt, eligible, stats))
         if params.ref is not None:
-            results = [r for r in results if r.variant.ref == params.ref]
+            results = [r for r in results if r.variant.ref == normalize_allele(params.ref)]
         if params.alt is not None:
-            results = [r for r in results if r.variant.alt == params.alt]
+            results = [r for r in results if r.variant.alt == normalize_allele(params.alt)]
         return results
 
     def query_batch(
@@ -795,7 +795,9 @@ class QueryEngine:
             )
             return []
 
-        unique_variants = list(dict.fromkeys(variants))
+        unique_variants = list(dict.fromkeys(
+            (pos, normalize_allele(ref), normalize_allele(alt)) for pos, ref, alt in variants
+        ))
         sample_bm = self._build_sample_bitmap(sf)
         self._warn_exclude_no_coverage(sf)
         return self._query_batch_inner(
@@ -883,7 +885,8 @@ class QueryEngine:
         self._warn_exclude_no_coverage(sf)
         by_chrom: dict[str, list[tuple[int, tuple[int, str, str]]]] = defaultdict(list)
         for idx, (chrom, pos, ref, alt) in enumerate(variants):
-            by_chrom[normalize_chrom(chrom)].append((idx, (pos, ref, alt)))
+            by_chrom[normalize_chrom(chrom)].append(
+                (idx, (pos, normalize_allele(ref), normalize_allele(alt))))
         tagged: list[tuple[int, QueryResult]] = []
         for chrom, idx_variants in by_chrom.items():
             if chrom not in self._all_known_chroms:
@@ -1141,9 +1144,9 @@ class QueryEngine:
         site = (self._site_evidence([self._unpack_bitmaps(r[3:]) for r in rows])
                 if len(rows) > 1 else None)
         if params.ref is not None:
-            rows = [r for r in rows if r[1] == params.ref]
+            rows = [r for r in rows if r[1] == normalize_allele(params.ref)]
         if params.alt is not None:
-            rows = [r for r in rows if r[2] == params.alt]
+            rows = [r for r in rows if r[2] == normalize_allele(params.alt)]
         if not rows:
             return []
 

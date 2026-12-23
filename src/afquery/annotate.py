@@ -7,7 +7,7 @@ from pyroaring import BitMap
 
 from . import storage
 from .bitmaps import deserialize
-from .constants import normalize_chrom
+from .constants import normalize_allele, normalize_chrom
 from .intervals import frequency_bounds
 from .models import AfqueryWarning, SampleFilter
 from .query import VariantStats
@@ -366,7 +366,8 @@ def annotate_vcf(
             variant_buffers[key] = []
             query_buffers[key] = []
         variant_buffers[key].append(variant)
-        query_buffers[key].append((variant.POS, variant.REF, list(variant.ALT)))
+        query_buffers[key].append((variant.POS, normalize_allele(variant.REF),
+                                   [normalize_allele(alt) for alt in variant.ALT]))
 
     if is_bcf:
         # A BCF record names its contig by its position in the header, so all must be there
@@ -423,8 +424,9 @@ def annotate_vcf(
             # AN, N_FAIL and AC_REF are per position, so every alt's entry holds the
             # same values. AN is 0 with N_FAIL 0 only when no sample is eligible.
             AN = N_FAIL = AC_REF = 0
+            ref = normalize_allele(variant.REF)
             if variant.ALT:
-                _, site_stats = ann.get((pos, variant.REF, variant.ALT[0]), (False, _NO_STATS))
+                _, site_stats = ann.get((pos, ref, normalize_allele(variant.ALT[0])), (False, _NO_STATS))
                 AN, N_FAIL, AC_REF = site_stats.AN, site_stats.N_FAIL, site_stats.AC_REF
 
             if AN == 0 and N_FAIL == 0:
@@ -443,7 +445,7 @@ def annotate_vcf(
             any_found = False
 
             for alt in variant.ALT:
-                key = (pos, variant.REF, alt)
+                key = (pos, ref, normalize_allele(alt))
                 in_parquet, s = ann.get(key, (False, _NO_STATS._replace(AN=AN)))
                 if in_parquet:
                     any_found = True

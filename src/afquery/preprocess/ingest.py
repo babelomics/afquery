@@ -9,7 +9,7 @@ import tqdm
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..constants import MITO_CHROM, normalize_chrom
+from ..constants import MITO_CHROM, normalize_allele, normalize_chrom
 from ..models import Sample
 from ..ploidy import sample_ploidy
 
@@ -116,7 +116,8 @@ def _usable_alts(variant) -> list[tuple[int, str]]:
     there each ALT is judged on its own. The same goes for records with SVTYPE, which
     cyvcf2 never types as indels: their SNVs are kept, and the rest are skipped.
     """
-    alts = [(i, alt) for i, alt in enumerate(variant.ALT, 1) if alt not in _PLACEHOLDER_ALTS]
+    alts = [(i, normalize_allele(alt)) for i, alt in enumerate(variant.ALT, 1)
+            if alt not in _PLACEHOLDER_ALTS]
     if variant.is_snp or variant.is_indel:
         return alts
     if variant.is_sv:
@@ -193,7 +194,7 @@ def ingest_sample(
             close_site()
             site, site_start = (chrom, pos), len(chroms)
             not_carried.clear()
-        ref = variant.REF
+        ref = normalize_allele(variant.REF)
         # cyvcf2: FILTER is None for PASS/missing, string for others (e.g. "LowQual")
         fp = variant.FILTER is None or variant.FILTER == "PASS"
 
