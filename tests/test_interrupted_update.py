@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
@@ -24,6 +25,8 @@ from afquery.preprocess.update import (
 )
 
 DRIVER = Path(__file__).parent / "interrupt_driver.py"
+
+BITMAPS = ("het_bitmap", "hom_bitmap", "fail_bitmap", "filtered_bitmap", "quality_pass_bitmap")
 
 SHARED = [("chr1", 1500, "0/1"), ("chr1", 2_500_000, "1/1"), ("chr2", 1500, "0/1")]
 
@@ -78,14 +81,15 @@ def work(tmp_path_factory):
     return work
 
 
-def _set_bit(path, sample_id):
+def _set_bit(path, sample_id, *columns, clear=False, intersect=False):
+    ids = sample_id if isinstance(sample_id, BitMap) else BitMap([sample_id])
     table = pq.read_table(path)
-    column = table.schema.get_field_index("het_bitmap")
-    bitmaps = [serialize(deserialize(b) | BitMap([sample_id]))
-               for b in table["het_bitmap"].to_pylist()]
-    import pyarrow as pa
-    table = table.set_column(column, table.schema.field(column),
-                             pa.array(bitmaps, type=pa.large_binary()))
+    for name in columns or ("het_bitmap",):
+        old = [deserialize(b) for b in table[name].to_pylist()]
+        new = [bm & ids if intersect else bm - ids if clear else bm | ids for bm in old]
+        index = table.schema.get_field_index(name)
+        table = table.set_column(index, table.schema.field(index),
+                                 pa.array([serialize(bm) for bm in new], type=pa.large_binary()))
     pq.write_table(table, path)
 
 
@@ -129,11 +133,10 @@ def test_interrupted_at_every_step(work, operation, mode):
 @pytest.fixture
 def interrupted_db(work, db, monkeypatch):
     """Killed after the commit, with some files already in place."""
-    original, moved = os.replace, []
+    original = os.replace
 
     def replace(source, target):
-        moved.append(target)
-        if len(moved) == 3:
+        if "chr2" in str(target):    # after those of chr1
             raise KeyboardInterrupt
         original(source, target)
 
@@ -250,6 +253,51 @@ def test_calls_left_by_an_older_release_are_not_inherited(work, db, monkeypatch,
              if any(s.sample_name == "n2" and s.genotype != "no_coverage"
                     for s in Database(db).variant_info(c, r.variant.pos))]
     assert calls == [("chr2", 1900)]
+
+
+def _messages(db):
+    return [(r.severity, r.message) for r in check_database(db) if r.severity != "info"]
+
+
+@pytest.mark.parametrize("column", ["het_bitmap", "fail_bitmap", "filtered_bitmap"])
+def test_check_reports_unregistered_calls(db, column):
+    assert _messages(db) == []
+    next_id = len(Database(db).list_samples())
+    _set_bit(storage.bucket_path(Path(db, "variants"), "chr2", 0), next_id, column)
+    [(severity, message)] = _messages(db)
+    assert severity == "error" and "calls of 1 sample(s)" in message and "--compact" in message
+    Database(db).compact()
+    assert _messages(db) == []
+
+
+def test_check_warns_about_unregistered_calls_that_nobody_can_inherit(work, tmp_path):
+    shutil.copytree(work / "db_dirty", tmp_path / "db")
+    [(severity, message)] = _messages(str(tmp_path / "db"))
+    assert severity == "warning" and "--compact" in message
+
+
+def test_check_warns_about_samples_without_calls(db):
+    # What 0.8.0 left when killed while removing a sample
+    for path in storage.iter_variant_parquets(Path(db, "variants")):
+        _set_bit(path, 1, *BITMAPS, clear=True)
+    [(severity, message)] = _messages(db)
+    assert severity == "warning" and message.startswith("1 sample(s) have no calls at all: w2.")
+
+
+def test_compact_of_an_older_release_does_no_harm(work, interrupted_db, tmp_path):
+    """0.8.0 rewrites the files before failing for lack of a manifest."""
+    con = sqlite3.connect(Path(interrupted_db, "metadata.sqlite"))
+    active = BitMap(r[0] for r in con.execute("SELECT sample_id FROM samples"))
+    con.close()
+    for path in storage.iter_variant_parquets(Path(interrupted_db, "variants")):
+        _set_bit(path, active, *BITMAPS, intersect=True)
+    recover_update(interrupted_db)
+    whole = tmp_path / "whole"
+    shutil.copytree(work / "db", whole)
+    _add(work, str(whole))
+    for chrom in ("chr1", "chr2", "chr3"):
+        assert Database(interrupted_db).query_region(chrom, 1, 3_000_000) == Database(
+            str(whole)).query_region(chrom, 1, 3_000_000)
 
 
 def test_opening_a_database_during_an_update(work, db, monkeypatch):

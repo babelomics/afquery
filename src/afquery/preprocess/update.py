@@ -170,15 +170,19 @@ def _regenerate_precomputed_bitmaps(con: sqlite3.Connection) -> None:
         )
 
 
+def _bitmap_ids(column: pa.ChunkedArray) -> BitMap:
+    """Every sample_id with a bit in a column of bitmaps."""
+    # Most rows repeat a bitmap of one sample or none, so far fewer are decoded
+    return BitMap.union(BitMap(), *(deserialize(b) for b in pc.unique(column).to_pylist() if b))
+
+
 def _stored_sample_ids(parquet_file: str | os.PathLike) -> BitMap:
     """Every sample_id with a bit in any bitmap of a Parquet file."""
     file = pq.ParquetFile(parquet_file)
     ids = BitMap()
     for name in file.schema_arrow.names:
         if name.endswith("_bitmap"):
-            # Most rows repeat a bitmap of one sample or none, so far fewer are decoded
-            values = pc.unique(file.read([name], use_threads=False)[name])
-            ids = BitMap.union(ids, *(deserialize(b) for b in values.to_pylist() if b))
+            ids |= _bitmap_ids(file.read([name], use_threads=False)[name])
     return ids
 
 
@@ -1123,7 +1127,7 @@ def check_database(db_dir: str) -> list[CheckResult]:
 
     n_techs = 0
     n_padded = 0
-    max_sample_id = -1
+    registered_names: dict[int, str] = {}
 
     try:
         # Check 7: sample_count matches COUNT(*) FROM samples
@@ -1146,11 +1150,14 @@ def check_database(db_dir: str) -> list[CheckResult]:
             if not os.path.exists(pickle_path):
                 err(f"Missing capture index: tech_{tech_id}.pickle")
 
-        max_sid_row = con.execute("SELECT MAX(sample_id) FROM samples").fetchone()
-        max_sample_id = max_sid_row[0] if max_sid_row[0] is not None else -1
+        registered_names = dict(con.execute("SELECT sample_id, sample_name FROM samples"))
 
     finally:
         con.close()
+
+    registered = BitMap(registered_names)
+    next_sample_id = max(manifest.get("next_sample_id") or 0, max(registered_names, default=-1) + 1)
+    stored, carriers = BitMap(), BitMap()    # sample_ids in any bitmap, and in those of calls
 
     # Check 9: variants/ directory exists
     variants_dir = os.path.join(db_dir, "variants")
@@ -1215,18 +1222,34 @@ def check_database(db_dir: str) -> list[CheckResult]:
             if pairs != sorted(pairs):
                 warn(f"{label}: rows not sorted by (pos, alt)")
 
-        # Check 13: bitmap max element ≤ max(sample_id) (sample first 1000 rows)
-        sample_limit = min(1000, len(table))
-        for i in range(sample_limit):
-            for field in ("het_bitmap", "hom_bitmap"):
-                bm_bytes = table[field][i].as_py()
-                if bm_bytes:
-                    bm = deserialize(bm_bytes)
-                    if bm and max(bm) > max_sample_id:
-                        err(
-                            f"{label} row {i}: {field} contains sample_id "
-                            f"{max(bm)} > max sample_id {max_sample_id}"
-                        )
+        # Check 13: every bit belongs to a registered sample, and vice versa
+        for name in table.schema.names:
+            if name.endswith("_bitmap"):
+                ids = _bitmap_ids(table[name])
+                stored |= ids
+                if name != "filtered_bitmap":
+                    carriers |= ids
+
+    unregistered = stored - registered
+    if unregistered:
+        # Queries ignore them, but an older release gives the next ids to new samples
+        severity = err if unregistered.max() >= next_sample_id else warn
+        severity(
+            f"The Parquet files hold calls of {len(unregistered)} sample(s) that are not in "
+            "the database, left by an interrupted update of an older release or by a "
+            "removal. Queries ignore them, but do not add samples with afquery 0.8.0 or "
+            "earlier, which would inherit them. Remove them with 'afquery update-db --db "
+            f"{db_dir} --compact'."
+        )
+    silent = registered - carriers
+    if silent and parquet_files:
+        names = [registered_names[i] for i in list(silent)[:5]]
+        warn(
+            f"{len(silent)} sample(s) have no calls at all: {', '.join(names)}"
+            f"{', ...' if len(silent) > 5 else ''}. They count as homozygous reference "
+            "wherever they are covered. Unless their VCFs are empty, an interrupted update "
+            "of an older release lost their calls: remove the samples and add them again."
+        )
 
     # Check 14: info summary
     info(

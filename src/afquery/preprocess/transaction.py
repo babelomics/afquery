@@ -21,6 +21,8 @@ BeeGFS refuse to rename over a locked one.
 
 manifest.json is removed before the first file is moved and put back last, so that
 releases that do not know about ``.update_ready`` cannot open the database either.
+metadata.sqlite goes before the Parquet files because those releases can still compact
+the database meanwhile, which deletes the calls of samples not registered in it.
 """
 
 import contextlib
@@ -225,30 +227,33 @@ def _apply(db: Path, con: sqlite3.Connection) -> None:
     ``con`` holds the lock and holds it again at the end.
     """
     ready = db / storage.READY_DIR
+    con.execute("PRAGMA busy_timeout = 60000")    # queries block the commit briefly
     # The manifest is moved last. Without it there is nothing left but cleaning up.
-    if (ready / MANIFEST).exists():
-        (db / MANIFEST).unlink(missing_ok=True)
-        _fsync_dir(db)
+    while (ready / MANIFEST).exists():
+        manifest = (ready / MANIFEST).read_bytes()
+        if (ready / METADATA).exists():
+            (db / MANIFEST).unlink(missing_ok=True)
+            _fsync_dir(db)
+            _copy_contents(ready / METADATA, con)
+            con.commit()
+            # The commit released the lock. Another process may have taken it in between
+            # and completed this update, and even left another one unfinished.
+            _lock(con)
+            if not (ready / MANIFEST).exists() or (ready / MANIFEST).read_bytes() != manifest:
+                continue
+            (ready / METADATA).unlink(missing_ok=True)
         parents = set()
         for path in _files(ready):
             name = path.relative_to(ready)
-            if name.parent == Path("."):
-                continue    # metadata.sqlite and manifest.json
+            if name == Path(MANIFEST):
+                continue
             target = db / name
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(path, target)
             parents.update((target.parent, target.parent.parent))
         for parent in parents:
             _fsync_dir(parent)
-        con.execute("PRAGMA busy_timeout = 60000")    # queries block the commit briefly
-        _copy_contents(ready / METADATA, con)
-        con.commit()
-        # The commit released the lock. Another update may have taken it in between,
-        # and then it has completed this one before going on.
-        _lock(con)
-        if not storage.update_pending(db):
-            return
-        if (ready / MANIFEST).exists():
-            os.replace(ready / MANIFEST, db / MANIFEST)
-            _fsync_dir(db)
-    shutil.rmtree(ready)
+        os.replace(ready / MANIFEST, db / MANIFEST)
+        _fsync_dir(db)
+    if ready.exists():
+        shutil.rmtree(ready)

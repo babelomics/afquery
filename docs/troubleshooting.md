@@ -127,6 +127,8 @@ afquery info --db ./db/ --samples | grep SAMP
 | `Manifest mismatch: expected N samples, found M` | Database may be partially updated; re-run `update-db` |
 | `Capture file missing for wes_v1` | BED file was not provided at build time; rebuild with `--bed-dir` |
 | `chr1: both variants/chr1/ ... and variants/chr1.parquet exist` | Samples added by a pre-0.4.1 `update-db` are invisible to queries; rebuild the database with `create-db` from the full manifest |
+| `The Parquet files hold calls of N sample(s) that are not in the database` | An update with 0.8.0 or earlier was interrupted. Run `afquery update-db --db ./db/ --compact` before adding samples |
+| `N sample(s) have no calls at all` (warning) | Expected if their VCFs are empty. Otherwise a removal with 0.8.0 or earlier was interrupted: remove those samples again, and add them back if you want to keep them |
 
 ---
 

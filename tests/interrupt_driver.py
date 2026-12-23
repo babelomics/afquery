@@ -82,9 +82,7 @@ def answers(db):
                             (c.sample_name, c.genotype, c.phenotypes)
                             for c in database.variant_info(chrom, r.variant.pos)]
     found["samples"] = [(s["sample_name"], s["sex"], s["tech"]) for s in database.list_samples()]
-    # The bits that compact has to clear are reported as errors until it does
-    found["errors"] = [r.message for r in update.check_database(db)
-                       if r.severity == "error" and "max sample_id" not in r.message]
+    found["errors"] = [r.message for r in update.check_database(db) if r.severity == "error"]
     return found
 
 
