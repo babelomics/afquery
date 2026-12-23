@@ -84,6 +84,7 @@ Every sample needs at least one code. An empty cell stops the build with `phenot
 
 BED files for WES capture regions must be:
 
+- Plain text, not compressed with gzip
 - **0-based, half-open** coordinates (standard BED format)
 - Tab-separated with at least 3 columns: `chrom`, `start`, `end`
 - With or without header lines: comments (`#`) and `browser` and `track` lines, as in Agilent files, are ignored

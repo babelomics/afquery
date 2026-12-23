@@ -1,3 +1,4 @@
+import gzip
 from pathlib import Path
 
 import pytest
@@ -160,7 +161,6 @@ def test_from_bed_comment_only_does_not_raise(tmp_path):
 @pytest.mark.parametrize("text", [
     "browser position chr1:1-10\ntrack name=\"x\" description=\"y\"\n",
     "\n# a\n\n",
-    "chrom\tstart\tend\n",
 ])
 def test_from_bed_without_regions_is_reported(tmp_path, text):
     bed = tmp_path / "kit.bed"
@@ -214,6 +214,22 @@ def test_from_bed_names_the_line_that_is_not_a_region(tmp_path, text, number):
     bed = tmp_path / "kit.bed"
     bed.write_text(text)
     with pytest.raises(BedError, match=f"kit.bed, line {number}: "):
+        CaptureIndex.from_bed(str(bed))
+
+
+@pytest.mark.parametrize("content, problem", [
+    (gzip.compress(R1.encode()), "compressed with gzip"),
+    (R1.encode("utf-16"), "not a text file"),
+    (b"BAM\x01\x00\x00", "not a text file"),
+    (b"\x89PNG\r\n\x1a\n\xff", "line 1: "),
+    (b"chrom\tstart\tend\n", "no regions"),
+    (b"see the web page\n", "no regions"),
+])
+def test_from_bed_rejects_a_file_that_is_not_a_bed(tmp_path, content, problem):
+    """Taken as a kit without regions, it would leave its samples out everywhere."""
+    bed = tmp_path / "kit.bed"
+    bed.write_bytes(content)
+    with pytest.raises(BedError, match=problem):
         CaptureIndex.from_bed(str(bed))
 
 

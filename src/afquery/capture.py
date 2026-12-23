@@ -42,7 +42,17 @@ def _is_column_names(line: str) -> bool:
 
 
 def _read_bed_regions(bed_path: str) -> list[tuple[str, int, int]]:
-    """Regions of a BED file as (chrom, start, end). Raises BedError on a bad line."""
+    """Regions of a BED file as (chrom, start, end). Raises BedError on a bad line.
+
+    A file with only comments and ``browser`` and ``track`` lines has no regions, but
+    one with other content and no region is not a BED.
+    """
+    with open(bed_path, "rb") as fh:
+        head = fh.read(65536)
+    if head.startswith(b"\x1f\x8b"):
+        raise BedError(f"{bed_path} is compressed with gzip: decompress it first")
+    if b"\0" in head:
+        raise BedError(f"{bed_path} is not a text file")
     regions = []
     first = True
     with open(bed_path, encoding="utf-8-sig", errors="replace") as fh:
@@ -62,6 +72,8 @@ def _read_bed_regions(bed_path: str) -> list[tuple[str, int, int]]:
                     f"tabs, found {line.rstrip()[:80]!r}"
                 )
             regions.append((chrom, start, end))
+    if not regions and not first:
+        raise BedError(f"{bed_path} has text but no regions")
     return regions
 
 
