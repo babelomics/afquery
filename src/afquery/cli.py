@@ -353,7 +353,7 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @cli.command()
 @click.option("--db",      required=True, help="Path to database directory.")
 @click.option("--input",   "input_vcf",  required=True, help="Input VCF file (plain or .gz).")
-@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file.")
+@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file. Compressed if it ends in .vcf.gz, BCF if in .bcf.")
 @click.option("--phenotype",   multiple=True, help="Phenotype code to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")
 @click.option("--sex",     default="both", type=click.Choice(["male", "female", "both"]), help="Restrict to specified sex. Options: male, female, both. (default: both)")
 @click.option("--tech", multiple=True, help="Technology filter to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")

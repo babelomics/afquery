@@ -166,7 +166,8 @@ def annotate_vcf(
     assume independent alleles. FAF95 is 0 when AC <= 1, and is not equivalent to
     the grpmax FAF of gnomAD, which is computed per population. Like AF, they are
     missing (``.``) where AN is 0. Floats are written with 10 significant digits;
-    htslib-based readers load them in single precision (relative error 6e-8).
+    htslib-based readers load them in single precision (relative error 6e-8), which
+    is also how a BCF stores them. The output is BCF if its name ends in ``.bcf``.
 
     AFQUERY_* fields already in the input are removed, with their header lines, so
     that everything in the output comes from this call.
@@ -273,8 +274,18 @@ def annotate_vcf(
         for field in fields:
             writer.add_info_to_header(field)
 
-    for variant in vcf:
+    # cyvcf2 can only set per-allele fields as text. That is all a VCF needs, but a BCF
+    # stores the type, so its records are parsed again from their VCF line.
+    is_bcf = str(output_vcf).endswith((".bcf", ".bcf.gz"))
 
+    def write(variant) -> None:
+        if is_bcf:
+            variant = writer.variant_from_string(str(variant).rstrip("\n"))
+        writer.write_record(variant)
+
+    contigs: set[str] = set()
+    for variant in vcf:
+        contigs.add(variant.CHROM)
         norm = normalize_chrom(variant.CHROM)
         bucket = storage.bucket_id(variant.POS)
         key = (norm, bucket)
@@ -284,6 +295,12 @@ def annotate_vcf(
             query_buffers[key] = []
         variant_buffers[key].append(variant)
         query_buffers[key].append((variant.POS, variant.REF, list(variant.ALT)))
+
+    if is_bcf:
+        # A BCF record names its contig by its position in the header, so all must be there
+        declared = {h["ID"] for h in writer.header_iter() if h.type == "CONTIG"}
+        for name in sorted(contigs - declared):
+            writer.add_to_header(f"##contig=<ID={name}>")
 
     n_variants = sum(len(v) for v in variant_buffers.values())
     logger.info("[annotate] Loaded %d variant(s) in %d chunk(s) from %s",
@@ -343,7 +360,7 @@ def annotate_vcf(
             if AN == 0 and N_FAIL == 0:
                 stats["n_uncovered"] += 1
                 variant.INFO["AFQUERY_AN"] = 0
-                writer.write_record(variant)
+                write(variant)
                 continue
 
             ac_list = []
@@ -385,7 +402,7 @@ def annotate_vcf(
                     variant.INFO[f"AFQUERY_{name}"] = _format_floats(values)
             if any_found:
                 stats["n_annotated"] += 1
-            writer.write_record(variant)
+            write(variant)
 
     writer.close()
     vcf.close()

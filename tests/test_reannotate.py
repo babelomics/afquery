@@ -73,3 +73,37 @@ def test_old_values_are_removed_whatever_they_hold(db, tmp_path):
     assert y == {"DP": "7", "AFQUERY_AN": "0"}
     [v, *_] = cyvcf2.VCF(out)
     assert v.genotypes == [[0, 1, False]]
+
+
+# ---------------------------------------------------------------------------
+# BCF
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("declared", [True, False])
+@pytest.mark.parametrize("ext", ["bcf", "bcf.gz"])
+def test_bcf_fields_have_their_type(db, tmp_path, ext, declared):
+    """Read back, the BCF holds numbers: 3/6 for A, 0/6 for T."""
+    src = tmp_path / "in.vcf"
+    _write(src)
+    if not declared:
+        src.write_text("".join(ln for ln in src.open() if not ln.startswith("##contig")))
+    out = tmp_path / f"out.{ext}"
+    db.annotate_vcf(str(src), str(out), n_workers=1, ci=True)
+    a, t, y = cyvcf2.VCF(str(out))
+    assert [(v.CHROM, v.POS, v.INFO["DP"], v.genotypes) for v in (a, t, y)] == [
+        (c, p, 7, [[0, 1, False]]) for c, p, _, _ in RECORDS]
+    # A field stored as text would come back as "3,0"
+    assert (a.INFO["AFQUERY_AC"], a.INFO["AFQUERY_AN"], a.INFO["AFQUERY_AF"]) == ((3, 0), 6, (0.5, 0.0))
+    assert a.INFO["AFQUERY_FAF95"] == pytest.approx((1.635383 / 12, 0), rel=1e-6)  # chi2.ppf(.05, 6)
+    assert (t.INFO["AFQUERY_AC"], t.INFO["AFQUERY_AF"]) == (0, 0.0)
+    assert (y.INFO["AFQUERY_AN"], y.INFO.get("AFQUERY_AC")) == (0, None)
+
+
+def test_bcf_missing_values(tmp_path):
+    """The only sample failed: AN is 0 and AF is missing, not 0."""
+    failed = _build_db(tmp_path, [("S0", "female", "WGS", [(*A, "0/1", "LowQual")])])
+    out = tmp_path / "out.bcf"
+    failed.annotate_vcf(_write(tmp_path / "in.vcf"), str(out), n_workers=1)
+    [a, *_] = cyvcf2.VCF(str(out))
+    assert (a.INFO["AFQUERY_AN"], a.INFO["AFQUERY_N_FAIL"], a.INFO["AFQUERY_AC"]) == (0, 1, (0, 0))
+    assert a.INFO["AFQUERY_AF"] == (None, None)
