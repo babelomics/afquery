@@ -1,6 +1,8 @@
 """create-db never mixes its files with those of another database or of other input."""
+import contextlib
 import os
 
+import duckdb
 import pytest
 from click.testing import CliRunner
 
@@ -99,10 +101,71 @@ def test_vcf_that_failed_can_be_corrected(make):
     assert _carriers(make.root) == RIGHT
 
 
-def test_temporary_files_of_another_database_are_not_used(make):
-    make(tmp_dir=str(make.root / "tmp"), out="other")
-    with pytest.raises(ExistingDatabaseError):
-        make("cba", tmp_dir=str(make.root / "tmp"))
+def test_databases_can_share_a_temporary_directory(make):
+    tmp = make.root / "tmp"
+    tmp.mkdir()
+    (tmp / "sample_0.parquet").write_text("of the user")
+    make(tmp_dir=str(tmp), out="other")
+    make("cba", tmp_dir=str(tmp))
+    make("abc", tmp_dir=str(tmp), force=True)
+    assert _carriers(make.root) == RIGHT
+    assert [p.name for p in tmp.iterdir()] == ["sample_0.parquet"]
+
+
+def test_resuming_needs_the_same_temporary_directory(make, monkeypatch):
+    with monkeypatch.context() as m:
+        _die(m, "consolidate_temp_files")
+        with pytest.raises(KeyboardInterrupt):
+            make(tmp_dir=str(make.root / "tmp"))
+    with pytest.raises(ExistingDatabaseError, match="same --tmp-dir"):
+        make()
+    make(tmp_dir=str(make.root / "tmp"))
+    assert _carriers(make.root) == RIGHT
+
+
+@pytest.mark.parametrize("force", [True, False])
+@pytest.mark.parametrize("step", ["ingest_all", "build_all_parquets"])
+def test_workers_of_a_killed_run_cannot_write_into_the_next(make, monkeypatch, step, force):
+    """They outlive a parent that gets SIGKILL and finish what they were doing."""
+    late = []
+
+    def dead(*args, **kwargs):
+        late.append((args, kwargs))
+        raise KeyboardInterrupt
+
+    original = getattr(preprocess, step)
+    with monkeypatch.context() as m:
+        m.setattr(preprocess, step, dead)
+        with pytest.raises(KeyboardInterrupt):
+            make("abc")
+    [(args, kwargs)] = late
+
+    consolidate = preprocess.consolidate_temp_files
+
+    def meanwhile(*a, **k):
+        with contextlib.suppress(OSError, IngestError, duckdb.Error):
+            original(*args, **kwargs)
+        return consolidate(*a, **k)
+
+    # Without --force a run that got past the ingestion does not consolidate again
+    again = force or step == "ingest_all"
+    if again:
+        monkeypatch.setattr(preprocess, "consolidate_temp_files", meanwhile)
+    make("cba" if force else "abc", force=force)
+    assert _carriers(make.root) == RIGHT
+    if not again:
+        with contextlib.suppress(OSError, duckdb.Error):
+            original(*args, **kwargs)
+        assert _carriers(make.root) == RIGHT
+
+
+def test_repeated_record_with_three_copies_in_any_order(make):
+    for records in (["1/1/1", "1"], ["1", "1/1/1"]):
+        _write_vcf(make.root / "a.vcf", "a", [("chrX", 50_000_000, "A", "C", gt) for gt in records])
+        _write_vcf(make.root / "b.vcf", "b", [("chrX", 50_000_000, "A", "C", "1")])
+        make("ab", sex="male", force=True)
+        [r] = Database(str(make.root / "db")).query("chrX", 50_000_000)
+        assert (r.AC, r.AN, r.N_FAIL) == (1, 1, 1)
 
 
 def test_unfinished_database_without_its_input_is_not_continued(make, monkeypatch):
@@ -111,7 +174,7 @@ def test_unfinished_database_without_its_input_is_not_continued(make, monkeypatc
         with pytest.raises(KeyboardInterrupt):
             make()
     (make.root / "db" / ".create_run.json").unlink()  # as left by afquery 0.8.0
-    with pytest.raises(ExistingDatabaseError, match="another version"):
+    with pytest.raises(ExistingDatabaseError, match="cannot continue"):
         make()
 
 

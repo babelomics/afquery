@@ -103,7 +103,7 @@ def _is_inconsistent(
     if ploidy == 1:
         if chrom != MITO_CHROM and any(hets):
             return True
-        return len(copies) > 1 or max(copies.values(), default=0) > 2
+        return len(copies) > 1 or max(gt_acs, default=0) > 2
     if ploidy == 2:
         return disagree or sum(copies.values()) > 2
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
@@ -260,8 +260,9 @@ def ingest_sample(
     )
 
     # Whole or absent: a resumed run takes an existing file as done
-    pq.write_table(table, out_path + ".tmp")
-    os.replace(out_path + ".tmp", out_path)
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
+    pq.write_table(table, tmp_path)
+    os.replace(tmp_path, out_path)
     elapsed = time.monotonic() - t0
     return out_path, elapsed, inconsistent
 

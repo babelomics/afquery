@@ -92,7 +92,7 @@ afquery create-db --manifest manifest.tsv --output-dir ./db/ --genome-build GRCh
 ```
 
 !!! warning
-    `--force` deletes all existing output in `--output-dir`. Use with caution.
+    `--force` deletes the existing database in `--output-dir`. Use with caution.
 
 ---
 

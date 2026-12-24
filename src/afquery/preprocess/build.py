@@ -163,7 +163,7 @@ def _write_flat(
         filtered_bitmaps, quality_pass_bitmaps,
     )
     out_path = os.path.join(variants_dir, f"{chrom}.parquet")
-    tmp_path = out_path + ".tmp"
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
     pq.write_table(table, tmp_path, row_group_size=row_group_size)
     os.rename(tmp_path, out_path)
 
@@ -343,7 +343,7 @@ def _build_one_bucket_worker(
         return bucket_id, 0, time.monotonic() - t0
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    tmp_path = out_path + ".tmp"
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
     table = _make_table(
         positions, refs, alts,
         het_bitmaps, hom_bitmaps, fail_bitmaps,
