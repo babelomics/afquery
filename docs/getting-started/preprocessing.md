@@ -2,7 +2,7 @@
 
 AFQuery ingests single-sample, normalized VCF files. While AFQuery itself does not perform VCF normalization, the accuracy of your allele frequency estimates depends on the quality and consistency of your input VCFs. This page explains why normalization matters and provides a reference pipeline.
 
-A ready-to-use normalization script is provided at [`resources/normalize_vcf.sh`](https://github.com/babelomics/afquery/blob/master/resources/normalize_vcf.sh). It requires **bcftools 1.20 or later**: older releases refuse to split multi-allelic records and remove duplicates in the same `bcftools norm` call, and the script exits with an error if it finds one.
+A ready-to-use normalization script is provided at [`resources/normalize_vcf.sh`](https://github.com/babelomics/afquery/blob/master/resources/normalize_vcf.sh). It requires **bcftools 1.20 or later**, and exits with an error if it finds an older release.
 
 ```bash
 resources/normalize_vcf.sh <vcf_id> <vcf> <ref_genome> [threads]
@@ -24,6 +24,13 @@ resources/normalize_vcf.sh sample1 input.vcf.gz GRCh38.fa 8   # writes sample1_n
     they had failed one. Their carriers were not counted as such. Re-normalize the
     original VCFs with the current script and rebuild the database.
 
+!!! warning "Unused ALT alleles in VCFs normalized with the script from afquery 0.8.0 or earlier"
+    If a record listed an ALT that the sample does not carry (e.g. `AC>A,TC` with
+    genotype `2/2`) and another record had that same allele, the script could keep the
+    hom-ref call of the first and lose the carrier. It mostly affects VCFs extracted
+    from a joint call set without `--trim-alt-alleles`. Re-normalize the original VCFs
+    with the current script and rebuild the database.
+
 ---
 
 ## Why Normalize?
@@ -34,9 +41,9 @@ Multi-allelic variants and complex indels can be represented in multiple equival
 
 - The same deletion may appear as different ALT alleles depending on the caller
 - Multi-allelic sites may not be decomposed into biallelic records
-- Duplicate records can inflate AC
+- A variant written in two ways in the same VCF is counted as two
 
-`bcftools norm -m -both` decomposes multi-allelic sites into biallelic records, and left-aligns and trims each allele against the reference genome, ensuring consistent representation across samples. `-d exact` then drops only records whose alleles are identical, so two different alleles at the same position are both kept.
+`bcftools norm -m -both` decomposes multi-allelic sites into biallelic records, and left-aligns and trims each allele against the reference genome, ensuring consistent representation across samples. Repeated records are not removed (`-d`): AFQuery counts a variant once if its records agree, and as a failed call if they do not (see [FILTER and failed calls](../advanced/filter-pass-tracking.md)).
 
 ### Ploidy of sex chromosomes and chrM
 
