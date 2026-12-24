@@ -3,6 +3,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pyarrow.parquet as pq
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "resources" / "normalize_vcf.sh"
@@ -64,11 +65,28 @@ def test_unfiltered_calls_are_kept(tmp_path):
 
 
 @needs_bcftools
-def test_allele_listed_but_not_carried_does_not_hide_a_carrier(tmp_path):
+def test_only_hom_ref_calls_are_dropped(tmp_path):
+    calls = ["0", "0/0", "0|0", "0/0/0", "./0", "0/1", "1|0", "1/1", "1", "./1"]
+    records = [(10 + i, "A", "C", "PASS", gt) for i, gt in enumerate(calls)]
+    kept = [line.split()[-1] for line in _normalize(tmp_path, "A" * 200, records)]
+    assert kept == calls[4:]
+
+
+@needs_bcftools
+@pytest.mark.parametrize("sep", ["/", "|"])
+def test_allele_listed_but_not_carried_does_not_hide_a_carrier(tmp_path, sep):
     """The first record lists AC>A without copies; the second is the same deletion."""
+    from afquery.preprocess.ingest import ingest_sample
+
     sequence = "G" * 9 + "ACC" + "G" * 188
-    records = [(10, "AC", "A,TC", "PASS", "2/2"), (11, "CC", "C", "PASS", "1/1")]
-    assert _normalize(tmp_path, sequence, records) == ["10 A>T 1/1", "10 AC>A 1/1"]
+    records = [(10, "AC", "A,TC", "PASS", f"0{sep}2"), (11, "CC", "C", "PASS", f"0{sep}1")]
+    assert _normalize(tmp_path, sequence, records) == [f"10 A>T 0{sep}1", f"10 AC>A 0{sep}1"]
+    path, _, inconsistent = ingest_sample(
+        0, str(tmp_path / "s1_norm.vcf.gz"), str(tmp_path), "female", "GRCh38")
+    calls = pq.read_table(path).to_pylist()
+    assert [(c["pos"], c["ref"], c["alt"], c["gt_ac"], c["filter_pass"]) for c in calls] == [
+        (10, "A", "T", 1, True), (10, "AC", "A", 1, True)]
+    assert inconsistent == []
 
 
 @needs_bcftools
