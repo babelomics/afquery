@@ -5,8 +5,8 @@ another manifest would silently give their genotypes to other samples. Two rules
 prevent it. An earlier run is only continued with the same input. And each run works
 in directories of its own, named after it: if an earlier one was killed but left
 worker processes alive, or is still going, they fail instead of writing among the
-new files. The variants are renamed into place at the end, and manifest.json, without
-which the database cannot be read, is written last.
+new files. Everything is renamed into place at the end, with manifest.json, without
+which the database cannot be read, as the last file.
 """
 import glob
 import json
@@ -38,15 +38,14 @@ def describe_run(samples, technologies, vcf_paths: list[str], **parameters) -> d
 class Workspace:
     """Directories of one run of create-db.
 
-    ``work`` holds the ingested samples and ``built`` the variants, until ``publish``
-    renames it to variants/.
+    ``work`` holds the ingested samples and ``built`` the new database, until
+    ``publish`` moves its files to the output directory.
     """
 
     def __init__(self, output_dir: str, tmp_root: str):
         self.output_dir = output_dir
         self.tmp_root = os.path.abspath(tmp_root)
         self.id = uuid.uuid4().hex
-        self.variants = os.path.join(output_dir, "variants")
         self.work = self._work(self.id)
         self.built = self._built(self.id)
         self._run_file = os.path.join(output_dir, RUN_FILE)
@@ -55,7 +54,7 @@ class Workspace:
         return os.path.join(self.tmp_root, f"create_{run_id}")
 
     def _built(self, run_id: str) -> str:
-        return os.path.join(self.output_dir, f".variants_{run_id}")
+        return os.path.join(self.output_dir, f".create_{run_id}")
 
     def start(self, run: dict, force: bool) -> bool:
         """Prepare the directories. True if they hold results of an earlier run."""
@@ -78,38 +77,57 @@ class Workspace:
                         os.rename(source, target)
                         resumed = True
             self._save(run, [self.id])
+        # A run that dies while publishing has already moved its variants
+        self.variants_done = previous is not None and self._variants_in_place()
         os.makedirs(self.work, exist_ok=True)
-        if not self.published():
-            os.makedirs(self.built, exist_ok=True)
+        os.makedirs(os.path.join(self.built, "capture"), exist_ok=True)
+        if not self.variants_done:
+            os.makedirs(os.path.join(self.built, "variants"), exist_ok=True)
         return resumed
 
-    def published(self) -> bool:
-        return _has_files(self.variants)
+    def _variants_in_place(self) -> bool:
+        return _has_files(os.path.join(self.output_dir, "variants"))
 
     def publish(self) -> None:
-        if not self.published():
-            if os.path.isdir(self.variants):
-                shutil.rmtree(self.variants)
-            for directory, _, files in os.walk(self.built):
+        """Move the finished files to the output directory and clean up.
+
+        If another create-db has replaced this one meanwhile, ``built`` is gone or
+        the output is taken, and this fails before manifest.json is in place.
+        """
+        current = self._load()
+        if (current is None or current["ids"][0] != self.id
+                or os.path.exists(os.path.join(self.output_dir, "manifest.json"))
+                or self._variants_in_place() != self.variants_done):
+            raise ExistingDatabaseError(f"Another create-db is writing to {self.output_dir}.")
+        if not self.variants_done:
+            for directory, _, files in os.walk(os.path.join(self.built, "variants")):
                 for name in files:
                     if name.endswith(".tmp"):  # half written by a run that was killed
                         os.remove(os.path.join(directory, name))
-            os.rename(self.built, self.variants)
-
-    def finish(self) -> None:
-        """Clean up once manifest.json is written."""
-        os.remove(self._run_file)
+            self._put("variants")
+        for name in ("capture", "metadata.sqlite", "manifest.json"):
+            self._put(name)
+        _remove(self._run_file)
         shutil.rmtree(self.work, ignore_errors=True)
         self._remove_leftovers()
 
+    def _put(self, name: str) -> None:
+        source, target = os.path.join(self.built, name), os.path.join(self.output_dir, name)
+        if os.path.isdir(target):
+            shutil.rmtree(target)
+        os.replace(source, target)
+
     def _remove_leftovers(self) -> None:
-        for path in glob.glob(os.path.join(glob.escape(self.output_dir), ".variants_*")):
+        for path in glob.glob(os.path.join(glob.escape(self.output_dir), ".create_*")):
             shutil.rmtree(path, ignore_errors=True)
         for name in (".tmp_preprocess", OLD_UPDATE_DIR):
             shutil.rmtree(os.path.join(self.output_dir, name), ignore_errors=True)
 
     def _discard(self) -> None:
-        # manifest.json first: from here on, nothing here can be read as a database
+        # The record of a run first: it must not be taken for that of what is left here
+        previous = self._load()
+        _remove(self._run_file)
+        # From here on, nothing here can be read as a database
         _remove(os.path.join(self.output_dir, "manifest.json"))
         # Renamed first: a half deleted update must not be completed by --recover
         ready = os.path.join(self.output_dir, storage.READY_DIR)
@@ -117,14 +135,12 @@ class Workspace:
             discarded = os.path.join(self.output_dir, OLD_UPDATE_DIR)
             shutil.rmtree(discarded, ignore_errors=True)
             os.rename(ready, discarded)
-        previous = self._load()
         if previous is not None:
             for old in previous["ids"]:
                 shutil.rmtree(os.path.join(previous["tmp_root"], f"create_{old}"), ignore_errors=True)
-        # Before the variants, or what is left of them would pass for those of that run
-        _remove(self._run_file)
-        if os.path.isdir(self.variants):
-            shutil.rmtree(self.variants)
+        variants = os.path.join(self.output_dir, "variants")
+        if os.path.isdir(variants):
+            shutil.rmtree(variants)
         self._remove_leftovers()
 
     def _load(self) -> dict | None:
@@ -154,7 +170,7 @@ class Workspace:
             )
 
         if previous is None:
-            if self.published():
+            if self._variants_in_place():
                 refuse("that this version of afquery cannot continue")
             return
         if previous["tmp_root"] != self.tmp_root:
@@ -162,8 +178,8 @@ class Workspace:
 
         works = [self._work(old) for old in previous["ids"]]
         ingested = {name for work in works if os.path.isdir(work) for name in os.listdir(work)}
-        all_read = ("consolidated" in ingested or self.published()
-                    or any(_has_files(self._built(old)) for old in previous["ids"]))
+        all_read = ("consolidated" in ingested or self._variants_in_place()
+                    or any(_has_files(os.path.join(self._built(old), "variants")) for old in previous["ids"]))
         if not ingested and not all_read:
             return
         if previous["parameters"] != run["parameters"]:

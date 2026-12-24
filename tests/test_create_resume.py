@@ -1,6 +1,7 @@
 """create-db never mixes its files with those of another database or of other input."""
 import contextlib
 import os
+import shutil
 
 import duckdb
 import pytest
@@ -10,6 +11,7 @@ from afquery import Database, preprocess
 from afquery.cli import cli
 from afquery.preprocess import ExistingDatabaseError, run_preprocess
 from afquery.preprocess.ingest import IngestError
+from afquery.preprocess.resume import Workspace
 
 from test_variant_info import _write_vcf
 
@@ -168,14 +170,58 @@ def test_repeated_record_with_three_copies_in_any_order(make):
         assert (r.AC, r.AN, r.N_FAIL) == (1, 1, 1)
 
 
-def test_unfinished_database_without_its_input_is_not_continued(make, monkeypatch):
-    with monkeypatch.context() as m:
-        _die(m, "_write_manifest")
-        with pytest.raises(KeyboardInterrupt):
-            make()
-    (make.root / "db" / ".create_run.json").unlink()  # as left by afquery 0.8.0
+def test_unfinished_database_of_an_older_version_is_not_continued(make):
+    bucket = make.root / "db" / "variants" / "chr1" / "bucket_0.parquet"
+    bucket.parent.mkdir(parents=True)
+    bucket.write_text("")
     with pytest.raises(ExistingDatabaseError, match="cannot continue"):
         make()
+
+
+@pytest.mark.parametrize("last", ["variants", "capture", "metadata.sqlite", "manifest.json"])
+def test_killed_while_publishing(make, monkeypatch, last):
+    put = Workspace._put
+
+    def dies_after(self, name):
+        put(self, name)
+        if name == last:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(Workspace, "_put", dies_after)
+        with pytest.raises(KeyboardInterrupt):
+            make()
+    if last == "manifest.json":
+        assert _carriers(make.root) == RIGHT  # complete, only not cleaned up
+        # What is left of that run must not be continued after replacing the database
+        with monkeypatch.context() as m:
+            m.setattr(shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
+            with pytest.raises(KeyboardInterrupt):
+                make("cba", force=True)
+        with pytest.raises(ExistingDatabaseError):
+            make()
+        make(force=True)
+    else:
+        with pytest.raises(ExistingDatabaseError, match="another manifest"):
+            make("cba")
+        make()
+    assert _carriers(make.root) == RIGHT
+
+
+@pytest.mark.parametrize("force", [True, False])
+def test_two_at_the_same_time(make, monkeypatch, force):
+    """The second starts when the first is about to publish."""
+    publish = Workspace.publish
+
+    def overtaken(self):
+        monkeypatch.setattr(Workspace, "publish", publish)
+        make("cba" if force else "abc", force=force)
+        publish(self)
+
+    monkeypatch.setattr(Workspace, "publish", overtaken)
+    with pytest.raises((ExistingDatabaseError, OSError)):
+        make("abc")
+    assert _carriers(make.root) == RIGHT
 
 
 def test_force_that_dies_leaves_no_readable_database(make, monkeypatch):

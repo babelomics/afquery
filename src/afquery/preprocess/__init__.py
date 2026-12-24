@@ -98,7 +98,6 @@ def run_preprocess(
             "[preprocess] Existing partial run detected in %s. Resuming. "
             "Use --force to restart from scratch.", output_dir
         )
-    os.makedirs(os.path.join(output_dir, "capture"), exist_ok=True)
 
     sample_phenotype_pairs: list[tuple[int, str]] = [
         (idx, code)
@@ -109,21 +108,25 @@ def run_preprocess(
     ingested_at = datetime.now(timezone.utc).isoformat()
 
     logger.debug("[preprocess] Writing SQLite metadata...")
-    _write_sqlite(output_dir, samples, technologies, sample_phenotype_pairs, vcf_paths, ingested_at)
+    _write_sqlite(space.built, samples, technologies, sample_phenotype_pairs, vcf_paths, ingested_at)
 
     logger.debug("[preprocess] Building capture indices...")
-    capture_dir = os.path.join(output_dir, "capture")
+    capture_dir = os.path.join(space.built, "capture")
     build_capture_indices(
         technologies, capture_dir,
         padded_tech_ids={s.tech_id for s in samples if s.padding_bp > 0},
     )
 
     try:
-        if not space.published():
+        if not space.variants_done:
             _build_variants(
                 samples, technologies, vcf_paths, space, genome_build, effective_threads,
                 build_threads, build_memory, min_dp, min_gq, min_qual, min_covered,
             )
+        _write_manifest(
+            space.built, genome_build, len(samples), db_version=db_version,
+            min_dp=min_dp, min_gq=min_gq, min_qual=min_qual, min_covered=min_covered,
+        )
         space.publish()
     except BaseException:
         logger.warning(
@@ -131,13 +134,6 @@ def run_preprocess(
             "Re-run the same command to resume.", space.work
         )
         raise
-
-    logger.debug("[preprocess] Writing manifest.json...")
-    _write_manifest(
-        output_dir, genome_build, len(samples), db_version=db_version,
-        min_dp=min_dp, min_gq=min_gq, min_qual=min_qual, min_covered=min_covered,
-    )
-    space.finish()
 
     logger.info("[preprocess] Database complete: %s", output_dir)
 
@@ -190,7 +186,7 @@ def _build_variants(
             if tech_obj is not None and tech_obj.bed_path is not None:
                 wes_tech_bitmaps_bytes[tech_id] = serialize(bm)
 
-    build_all_parquets(space.work, space.built, n_workers=build_workers,
+    build_all_parquets(space.work, os.path.join(space.built, "variants"), n_workers=build_workers,
                        consolidated_path=consolidated,
                        memory_limit=build_memory,
                        min_dp=min_dp, min_gq=min_gq, min_qual=min_qual,
