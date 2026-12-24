@@ -35,7 +35,7 @@ afquery create-db [OPTIONS]
 | `--build-memory` | TEXT | `2GB` | DuckDB memory limit per build worker |
 | `--tmp-dir` | TEXT | `{output_dir}/.tmp_preprocess` | Temporary directory for intermediate files |
 | `--bed-dir` | TEXT | None | Directory with one `<tech_name>.bed` per non-WGS technology. Each sample's `padding_bp` widens these regions. |
-| `--force` | flag | False | Delete any partial results and restart from scratch |
+| `--force` | flag | False | Delete the database or partial results in `--output-dir` and start from scratch |
 | `--db-version` | TEXT | `1.0` | Version label for this database |
 | `--min-dp` | INTEGER | `0` | Minimum `FORMAT/DP` for a carrier to count as quality evidence (0 = disabled) |
 | `--min-gq` | INTEGER | `0` | Minimum `FORMAT/GQ` for a carrier to count as quality evidence (0 = disabled) |

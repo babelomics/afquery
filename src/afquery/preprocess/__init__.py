@@ -15,6 +15,7 @@ from .build import build_all_parquets, consolidate_temp_files
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
+from .resume import RUN_FILE, ExistingDatabaseError, check_can_create, describe_run, save_run
 from .update import store_sample_padding, add_samples, remove_samples, check_database, recover_update, UpdateError, CheckResult
 
 logger = logging.getLogger(__name__)
@@ -50,34 +51,11 @@ def run_preprocess(
                 len(samples_raw), len(techs_raw), genome_build)
 
     # Finishing an old update later would overwrite the new database
-    if storage.update_pending(output_dir):
-        if not force:
-            raise storage.InterruptedUpdateError(
-                f"{output_dir} holds a database whose last update was interrupted. "
-                f"{storage.recovery_hint(output_dir)} Use --force to replace the database."
-            )
-        shutil.rmtree(os.path.join(output_dir, storage.READY_DIR))
-
-    variants_dir = os.path.join(output_dir, "variants")
-    os.makedirs(variants_dir, exist_ok=True)
-    os.makedirs(os.path.join(output_dir, "capture"), exist_ok=True)
-
-    # Resolve tmp_dir: deterministic path so resume can find prior work
-    auto_tmp = tmp_dir is None
-    actual_tmp = tmp_dir if tmp_dir is not None else os.path.join(output_dir, ".tmp_preprocess")
-
-    if force:
-        logger.info("[preprocess] --force: cleaning up existing partial data and starting from scratch.")
-        shutil.rmtree(actual_tmp, ignore_errors=True)
-        shutil.rmtree(variants_dir, ignore_errors=True)
-        os.makedirs(variants_dir, exist_ok=True)
-    elif auto_tmp and os.path.exists(actual_tmp):
-        logger.warning(
-            "[preprocess] Existing partial run detected in %s. Resuming. "
-            "Use --force to restart from scratch.", actual_tmp
+    if storage.update_pending(output_dir) and not force:
+        raise storage.InterruptedUpdateError(
+            f"{output_dir} holds a database whose last update was interrupted. "
+            f"{storage.recovery_hint(output_dir)} Use --force to replace the database."
         )
-
-    os.makedirs(actual_tmp, exist_ok=True)
 
     # Assign tech_ids (0-indexed, first-seen order) and sample_ids (0-indexed, manifest order)
     tech_name_to_id: dict[str, int] = {}
@@ -105,6 +83,38 @@ def run_preprocess(
     ]
 
     vcf_paths = [ps.vcf_path for ps in samples_raw]
+
+    variants_dir = os.path.join(output_dir, "variants")
+    # Resolve tmp_dir: deterministic path so resume can find prior work
+    auto_tmp = tmp_dir is None
+    actual_tmp = tmp_dir if tmp_dir is not None else os.path.join(output_dir, ".tmp_preprocess")
+
+    run = describe_run(
+        samples, technologies, vcf_paths, genome_build=genome_build,
+        min_dp=min_dp, min_gq=min_gq, min_qual=min_qual, min_covered=min_covered,
+    )
+    manifest_file = os.path.join(output_dir, "manifest.json")
+    if force:
+        logger.info("[preprocess] --force: cleaning up existing data and starting from scratch.")
+        # First, so that a run that dies half way does not leave a readable database
+        if os.path.exists(manifest_file):
+            os.remove(manifest_file)
+        if os.path.isdir(os.path.join(output_dir, storage.READY_DIR)):
+            shutil.rmtree(os.path.join(output_dir, storage.READY_DIR))
+        shutil.rmtree(actual_tmp, ignore_errors=True)
+        shutil.rmtree(variants_dir, ignore_errors=True)
+    else:
+        check_can_create(run, output_dir, actual_tmp)
+        if auto_tmp and os.path.exists(actual_tmp):
+            logger.warning(
+                "[preprocess] Existing partial run detected in %s. Resuming. "
+                "Use --force to restart from scratch.", actual_tmp
+            )
+
+    os.makedirs(variants_dir, exist_ok=True)
+    os.makedirs(os.path.join(output_dir, "capture"), exist_ok=True)
+    os.makedirs(actual_tmp, exist_ok=True)
+    save_run(run, output_dir, actual_tmp)
 
     sample_phenotype_pairs: list[tuple[int, str]] = [
         (idx, code)
@@ -196,6 +206,7 @@ def run_preprocess(
         output_dir, genome_build, len(samples), db_version=db_version,
         min_dp=min_dp, min_gq=min_gq, min_qual=min_qual, min_covered=min_covered,
     )
+    os.remove(os.path.join(output_dir, RUN_FILE))
 
     logger.info("[preprocess] Database complete: %s", output_dir)
 
@@ -325,5 +336,7 @@ def _write_manifest(
         "coverage_filter": coverage_filter,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    with open(os.path.join(output_dir, "manifest.json"), "w") as f:
+    path = os.path.join(output_dir, "manifest.json")
+    with open(path + ".tmp", "w") as f:
         json.dump(manifest, f, indent=2)
+    os.replace(path + ".tmp", path)

@@ -83,7 +83,9 @@ The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 
 
 If `create-db` is interrupted, it resumes automatically from where it left off. Individual bucket Parquet files that were already written are skipped.
 
-To force a complete restart:
+Run it again with the same manifest, options and `--tmp-dir`. A VCF that failed to load may be corrected before resuming. If the samples, the options or a VCF that was already read have changed, `create-db` stops with an error, because the new and old results cannot be mixed.
+
+`create-db` also stops if `--output-dir` already holds a finished database. To replace it, or to restart an interrupted run from scratch:
 
 ```bash
 afquery create-db --manifest manifest.tsv --output-dir ./db/ --genome-build GRCh38 --force

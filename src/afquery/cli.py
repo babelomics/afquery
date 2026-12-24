@@ -632,7 +632,7 @@ def version_set(db, new_version):
 @click.option("--build-memory", default="2GB", help="DuckDB memory limit per build worker. Increase for WGS or dense regions. (default: 2GB)")
 @click.option("--tmp-dir",      default=None, help="Temporary directory for intermediate files. (default: {output_dir}/.tmp_preprocess)")
 @click.option("--bed-dir",      default=None, help="Directory with one <tech_name>.bed per non-WGS technology. The padding_bp of each sample widens these regions.")
-@click.option("--force", is_flag=True, default=False, help="Delete any partial results and restart from scratch. (default: False)")
+@click.option("--force", is_flag=True, default=False, help="Delete the database or partial results in --output-dir and start from scratch. (default: False)")
 @click.option("--db-version", "db_version", default="1.0", help="Version label for this database. (default: 1.0)")
 @click.option("--min-dp",      default=0,   type=int,   help="Phase 2: minimum FORMAT/DP for a carrier to count as quality evidence. (default: 0 = disabled)")
 @click.option("--min-gq",      default=0,   type=int,   help="Phase 2: minimum FORMAT/GQ for a carrier to count as quality evidence. (default: 0 = disabled)")
@@ -643,7 +643,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
                       min_dp, min_gq, min_qual, min_covered, verbose):
     """Create a new query database from a VCF manifest."""
     _configure_logging(verbose)
-    from .preprocess import run_preprocess
+    from .preprocess import ExistingDatabaseError, run_preprocess
     from .preprocess.manifest import ManifestError
     from .preprocess.ingest import IngestError
     try:
@@ -664,7 +664,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
             min_covered=min_covered,
         )
         click.echo(f"Database written to {output_dir}")
-    except (ManifestError, IngestError) as e:
+    except (ManifestError, IngestError, ExistingDatabaseError) as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
 
