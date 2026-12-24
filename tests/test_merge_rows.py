@@ -72,6 +72,13 @@ def test_new_calls_new_variants_and_the_rest(tmp_path):
     ]
 
 
+def test_same_position_and_alt_with_another_ref(tmp_path):
+    counts, rows = _merge(tmp_path, [(20, "AT", "G", BitMap([7]), NONE, NONE, NONE)])
+    assert counts == (0, 1)
+    assert rows[2] == STORED[2]
+    assert rows[3] == (20, "AT", "G", {4, 7}, set(), set(), set(), set())
+
+
 @pytest.mark.parametrize("drop", [
     ("fail_bitmap",), ("fail_bitmap", "filtered_bitmap", "quality_pass_bitmap"),
 ])
