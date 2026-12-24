@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2170,7 +2170,7 @@
 
 <h1 id="vcf-preprocessing">VCF Preprocessing</h1>
 <p>AFQuery ingests single-sample, normalized VCF files. While AFQuery itself does not perform VCF normalization, the accuracy of your allele frequency estimates depends on the quality and consistency of your input VCFs. This page explains why normalization matters and provides a reference pipeline.</p>
-<p>A ready-to-use normalization script is provided at <a href="https://github.com/babelomics/afquery/blob/master/resources/normalize_vcf.sh"><code>resources/normalize_vcf.sh</code></a>. It requires <strong>bcftools 1.20 or later</strong>: older releases refuse to split multi-allelic records and remove duplicates in the same <code>bcftools norm</code> call, and the script exits with an error if it finds one.</p>
+<p>A ready-to-use normalization script is provided at <a href="https://github.com/babelomics/afquery/blob/master/resources/normalize_vcf.sh"><code>resources/normalize_vcf.sh</code></a>. It requires <strong>bcftools 1.20 or later</strong>, and exits with an error if it finds an older release.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>resources/normalize_vcf.sh<span class="w"> </span>&lt;vcf_id&gt;<span class="w"> </span>&lt;vcf&gt;<span class="w"> </span>&lt;ref_genome&gt;<span class="w"> </span><span class="o">[</span>threads<span class="o">]</span>
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="c1"># e.g.</span>
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>resources/normalize_vcf.sh<span class="w"> </span>sample1<span class="w"> </span>input.vcf.gz<span class="w"> </span>GRCh38.fa<span class="w"> </span><span class="m">8</span><span class="w">   </span><span class="c1"># writes sample1_norm.vcf.gz</span>
@@ -2184,6 +2184,20 @@ instead of <code>C&gt;CAAAAA</code>), so the same variant appeared under two rep
 were dropped. Re-normalize those VCFs with the current script and rebuild the
 database to correct them.</p>
 </div>
+<div class="admonition warning">
+<p class="admonition-title">VCFs with FILTER <code>.</code> normalized with the script from afquery 0.8.0 or earlier</p>
+<p>Those versions masked the genotypes of records with no filter applied, as if
+they had failed one. Their carriers were not counted as such. Re-normalize the
+original VCFs with the current script and rebuild the database.</p>
+</div>
+<div class="admonition warning">
+<p class="admonition-title">Unused ALT alleles in VCFs normalized with the script from afquery 0.8.0 or earlier</p>
+<p>If a record listed an ALT that the sample does not carry (e.g. <code>AC&gt;A,TC</code> with
+genotype <code>2/2</code>) and another record had that same allele, the script could keep the
+hom-ref call of the first and lose the carrier. It mostly affects VCFs extracted
+from a joint call set without <code>--trim-alt-alleles</code>. Re-normalize the original VCFs
+with the current script and rebuild the database.</p>
+</div>
 <hr />
 <h2 id="why-normalize">Why Normalize?</h2>
 <h3 id="left-alignment-and-decomposition">Left-alignment and decomposition</h3>
@@ -2191,9 +2205,9 @@ database to correct them.</p>
 <ul>
 <li>The same deletion may appear as different ALT alleles depending on the caller</li>
 <li>Multi-allelic sites may not be decomposed into biallelic records</li>
-<li>Duplicate records can inflate AC</li>
+<li>A variant written in two ways in the same VCF is counted as two</li>
 </ul>
-<p><code>bcftools norm -m -both</code> decomposes multi-allelic sites into biallelic records, and left-aligns and trims each allele against the reference genome, ensuring consistent representation across samples. <code>-d exact</code> then drops only records whose alleles are identical, so two different alleles at the same position are both kept.</p>
+<p><code>bcftools norm -m -both</code> decomposes multi-allelic sites into biallelic records, and left-aligns and trims each allele against the reference genome, ensuring consistent representation across samples. Repeated records are not removed (<code>-d</code>): AFQuery counts a variant once if its records agree, and as a failed call if they do not (see <a href="../../advanced/filter-pass-tracking/">FILTER and failed calls</a>).</p>
 <h3 id="ploidy-of-sex-chromosomes-and-chrm">Ploidy of sex chromosomes and chrM</h3>
 <p>No ploidy correction is needed, and the script makes none: AFQuery takes each sample's ploidy from its sex in the manifest and the position (see <a href="../../advanced/ploidy-and-sex-chroms/">Ploidy &amp; Sex Chromosomes</a>). Genotypes are read as follows, whether the caller wrote them haploid or diploid:</p>
 <ul>
@@ -2204,7 +2218,7 @@ database to correct them.</p>
 <p>Do not run <code>bcftools +fixploidy</code> before ingestion. It keeps the first allele of each call when it lowers the ploidy (<code>0/1</code> becomes <code>0</code>), so a male's heterozygous call on chrX would be stored as hom-ref, and a heteroplasmic chrM call would be dropped (chrM is haploid in its rules for both sexes).</p>
 <h3 id="filtering-and-stripping">Filtering and stripping</h3>
 <ul>
-<li><strong>Non-PASS genotypes</strong>: Masking every genotype at a failed site as missing ensures that low-quality calls do not inflate AC, and that no sample there is taken for hom-ref. AFQuery tracks these samples as N_FAIL and leaves them out of AN.</li>
+<li><strong>Non-PASS genotypes</strong>: Masking every genotype at a failed site as missing ensures that low-quality calls do not inflate AC, and that no sample there is taken for hom-ref. AFQuery tracks these samples as N_FAIL and leaves them out of AN. A record with no filter applied (<code>FILTER</code> is <code>.</code>) has not failed any, so its genotypes are kept.</li>
 <li><strong>Homozygous reference calls</strong>: Removing ref/ref genotypes reduces file size and speeds ingestion; they contribute AC=0 and are not needed</li>
 <li><strong>INFO fields</strong>: Stripping INFO reduces file size and speeds ingestion. Additionally, malformed or non-standard INFO fields produced by some variant callers can break downstream parsing; stripping them pre-emptively prevents these errors.</li>
 <li><strong>FORMAT fields</strong>: Only <code>GT</code>, <code>DP</code>, and <code>GQ</code> are preserved. <code>GT</code> is the genotype required by AFQuery for all queries. <code>DP</code> and <code>GQ</code> are read by the <a href="../../advanced/coverage-evidence/">coverage-evidence</a> quality flags (<code>afquery create-db --min-dp / --min-gq / --min-qual / --min-covered</code>). VCFs without <code>DP</code>/<code>GQ</code> are still valid; their carriers simply contribute no quality evidence to the cohort. All other FORMAT fields (<code>PL</code>, <code>AD</code>, etc.) are dropped to reduce file size.</li>
@@ -2275,8 +2289,6 @@ database to correct them.</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

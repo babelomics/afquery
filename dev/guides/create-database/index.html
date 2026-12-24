@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2244,6 +2244,10 @@
 <a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">  </span>--bed-dir<span class="w"> </span>./beds/
 </code></pre></div>
 <hr />
+<div class="admonition tip">
+<p class="admonition-title">Capture margins</p>
+<p>To count calls in the flanks of a capture kit, give each sample a margin in the optional <a href="../manifest-format/#padding-capture-regions"><code>padding_bp</code></a> manifest column.</p>
+</div>
 <h2 id="what-happens">What Happens</h2>
 <ol>
 <li><strong>Ingest phase</strong> — Each VCF is parsed with cyvcf2. Genotypes and quality fields are written to a temporary per-sample Parquet file, one row per variant per sample.</li>
@@ -2298,7 +2302,7 @@
 <tr>
 <td><code>--threads</code></td>
 <td>all CPUs</td>
-<td>Controls ingest parallelism (VCF parsing)</td>
+<td>Controls ingest parallelism (VCF parsing) and caps <code>--build-threads</code></td>
 </tr>
 </tbody>
 </table>
@@ -2306,12 +2310,13 @@
 <hr />
 <h2 id="resume-behavior">Resume Behavior</h2>
 <p>If <code>create-db</code> is interrupted, it resumes automatically from where it left off. Individual bucket Parquet files that were already written are skipped.</p>
-<p>To force a complete restart:</p>
+<p>Run it again with the same manifest, options and <code>--tmp-dir</code>. A VCF that failed to load may be corrected before resuming. If the samples, the options or a VCF that was already read have changed, <code>create-db</code> stops with an error, because the new and old results cannot be mixed.</p>
+<p><code>create-db</code> also stops if <code>--output-dir</code> already holds a finished database. To replace it, or to restart an interrupted run from scratch:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>--manifest<span class="w"> </span>manifest.tsv<span class="w"> </span>--output-dir<span class="w"> </span>./db/<span class="w"> </span>--genome-build<span class="w"> </span>GRCh38<span class="w"> </span>--force
 </code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">Warning</p>
-<p><code>--force</code> deletes all existing output in <code>--output-dir</code>. Use with caution.</p>
+<p><code>--force</code> deletes the existing database in <code>--output-dir</code>. Use with caution.</p>
 </div>
 <hr />
 <h2 id="filterpass-behavior">FILTER=PASS Behavior</h2>
@@ -2458,8 +2463,6 @@ flag <code>--min-quality-evidence</code>.</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

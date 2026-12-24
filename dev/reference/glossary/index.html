@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1645,6 +1645,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#af_ci_low-af_ci_high" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AF_CI_LOW, AF_CI_HIGH
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#af-allele-frequency" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1722,6 +1733,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#faf95-filtering-allele-frequency" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        FAF95 (Filtering Allele Frequency)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#hemizygous" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1781,6 +1803,17 @@
     <span class="md-ellipsis">
       
         Metadata Code
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#padding_bp" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        padding_bp
       
     </span>
   </a>
@@ -2354,6 +2387,9 @@
 <p>Number of copies of the alternate allele observed across eligible samples. A heterozygous carrier contributes 1; a homozygous alt carrier contributes 2; a carrier with a single copy of the locus (<a href="#hemizygous">hemizygous</a>, or on chrM) contributes 1. See <a href="../../getting-started/concepts/#allele-frequency-ac-an-af">Key Concepts</a>.</p>
 <h2 id="ac_ref-reference-allele-count">AC_REF (Reference Allele Count)</h2>
 <p>Number of reference alleles at a position among the alleles counted in <a href="#an-allele-number">AN</a>, that is, AN minus the AC of every alternate allele stored at the position, whatever its REF. It is the same for every allele of the position, so <code>AN = AC_REF + ΣAC</code>, and the reference frequency is <code>AC_REF / AN</code> — not <code>1 − AF</code> at a multi-allelic site. Samples counted in AN without a called genotype (<a href="#n_no_coverage">N_NO_COVERAGE</a>, and failed calls under <code>--fail-as-ref</code>) count as reference. See <a href="../../getting-started/understanding-output/#multi-allelic-sites">Understanding Output</a>.</p>
+<h2 id="af_ci_low-af_ci_high">AF_CI_LOW, AF_CI_HIGH</h2>
+<p>Bounds of the 95 % Clopper-Pearson interval of AF, reported with <code>--ci</code>. See <a href="../../getting-started/understanding-output/#confidence-intervals-ci">Confidence Intervals</a>.</p>
+<hr />
 <h2 id="af-allele-frequency">AF (Allele Frequency)</h2>
 <p>Ratio of AC to AN (<code>AC / AN</code>). Represents the proportion of alleles that are the alternate allele among eligible samples. Returns <code>None</code> when AN=0. See <a href="../../getting-started/concepts/#allele-frequency-ac-an-af">Key Concepts</a>.</p>
 <h2 id="an-allele-number">AN (Allele Number)</h2>
@@ -2368,10 +2404,13 @@
 <p>An interval tree (stored as a <code>.pkl</code> file) built from a BED file that defines the genomic regions covered by a whole-exome sequencing (WES) technology. Used to determine which WES samples are eligible at a given position. WGS samples do not require a capture index. See <a href="../../getting-started/concepts/#capture-index-wes">Key Concepts</a>.</p>
 <h2 id="eligible-sample">Eligible Sample</h2>
 <p>A sample that passes all query filters (sex, phenotype, technology), has coverage at the queried position and carries at least one copy of that locus — females are not eligible on chrY, and nobody is in the chrY <a href="#par-pseudoautosomal-region">PARs</a>. Only eligible samples contribute to AC and AN, and only if their call there did not fail. See <a href="../../guides/sample-filtering/">Sample Filtering</a>.</p>
+<h2 id="faf95-filtering-allele-frequency">FAF95 (Filtering Allele Frequency)</h2>
+<p>A one-sided lower bound of AF: with 95 % confidence the true frequency is at least this value. If it is above a benign threshold, sampling error does not explain why the variant looks common. <code>0</code> if AC ≤ 1. Computed over the queried samples, not per population as the gnomAD grpmax FAF.</p>
+<hr />
 <h2 id="hemizygous">Hemizygous</h2>
 <p>Having a single copy of a locus that is normally present in two. In AFQuery this is a male on chrX outside the <a href="#par-pseudoautosomal-region">PARs</a> or on chrY: a male carrying the alternate allele there is counted in <a href="#n_hemi">N_HEMI</a> and contributes 1 to AC and AN. chrM is haploid but not hemizygous — it is a multi-copy genome — so its carriers are counted in <code>N_HOM_ALT</code>. See <a href="../../advanced/ploidy-and-sex-chroms/#genotype-counting">Ploidy &amp; Sex Chromosomes</a>.</p>
 <h2 id="n_fail">N_FAIL</h2>
-<p>The count of eligible samples with a failed call for any allele at a position: a call with FILTER≠PASS, or a genotype inconsistent with the sample's ploidy (such as <code>0/1</code> on chrX non-PAR in a male). Their genotype there is unknown, so they are left out of AC and AN for every allele at the position. See <a href="../../advanced/filter-pass-tracking/">FILTER=PASS Tracking</a>.</p>
+<p>The count of eligible samples with a failed call for any allele at a position: a call with FILTER≠PASS, a genotype inconsistent with the sample's ploidy (such as <code>0/1</code> on chrX non-PAR in a male), or a variant repeated with different genotypes. Their genotype there is unknown, so they are left out of AC and AN for every allele at the position. See <a href="../../advanced/filter-pass-tracking/">FILTER=PASS Tracking</a>.</p>
 <h2 id="n_hemi">N_HEMI</h2>
 <p>The count of eligible <a href="#hemizygous">hemizygous</a> carriers: males carrying the alternate allele on chrX outside the PARs or on chrY, whether the VCF wrote the genotype haploid (<code>1</code>) or diploid (<code>1/1</code>). A male's heterozygous call (<code>0/1</code>) there is a failed call (<a href="#n_fail">N_FAIL</a>) instead. Always <code>0</code> on autosomes, the chrX PARs, chrM and for females. See <a href="../../getting-started/understanding-output/#output-fields">Understanding Output</a>.</p>
 <h2 id="n_no_coverage">N_NO_COVERAGE</h2>
@@ -2380,6 +2419,9 @@
 <p>A TSV file that maps each sample to its VCF path, sex, sequencing technology, and phenotype codes. The manifest drives database creation and is parsed into <code>metadata.sqlite</code>. See <a href="../../guides/manifest-format/">Manifest Format</a>.</p>
 <h2 id="metadata-code">Metadata Code</h2>
 <p>Legacy term. See <a href="#phenotype-code">Phenotype Code</a>.</p>
+<h2 id="padding_bp">padding_bp</h2>
+<p>Per-sample margin in bp added to each side of the capture regions. See <a href="../../guides/manifest-format/#padding-capture-regions">Padding Capture Regions</a>.</p>
+<hr />
 <h2 id="parquet">Parquet</h2>
 <p>A columnar storage format used by AFQuery to store variant bitmaps on disk. Each Parquet file covers one bucket within one chromosome and contains rows sorted by <code>(pos, alt)</code>. See <a href="../data-model/">Data Model</a>.</p>
 <h2 id="par-pseudoautosomal-region">PAR (Pseudoautosomal Region)</h2>
@@ -2453,8 +2495,6 @@
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

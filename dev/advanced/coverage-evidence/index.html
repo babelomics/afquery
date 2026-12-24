@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1907,6 +1907,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#excluding-uncovered-technologies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Excluding uncovered technologies
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Excluding uncovered technologies">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#groups-in-dump" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Groups in dump
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#which-samples-are-counted" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Which samples are counted
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#choosing-thresholds" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2227,8 +2266,10 @@ under the active criteria. At a biallelic site the genotype invariant becomes:</
 <p>At a multi-allelic site, eligible samples that carry only another ALT allele at
 the position fall in none of these categories for this allele, so the sum is
 lower than <code>n_eligible</code> by exactly that number of samples.</p>
-<p>Samples in <code>N_NO_COVERAGE</code> remain in <code>eligible</code> and contribute to <code>AN</code>, so
-AC/AN/AF stay conservative — the field never inflates allele frequencies. Two rules always hold:</p>
+<p>By default, samples in <code>N_NO_COVERAGE</code> remain in <code>eligible</code> and contribute to
+<code>AN</code>, so AC/AN/AF do not change. The exception is
+<a href="#excluding-uncovered-technologies"><code>--exclude-no-coverage</code></a>, which removes
+them from AN and can raise AF. Without that flag, two rules always hold:</p>
 <ul>
 <li><strong>Carriers are never reclassified.</strong> A sample with a <code>het</code>, <code>hom</code>, or
   <code>fail</code> call at the position stays in its category. <code>N_NO_COVERAGE</code> only
@@ -2354,6 +2395,88 @@ exits with a clear error:</p>
 <a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>Re-create with --min-dp / --min-gq to use --min-quality-evidence.
 </code></pre></div>
 <hr />
+<h2 id="excluding-uncovered-technologies">Excluding uncovered technologies</h2>
+<p><code>--exclude-no-coverage</code> (<code>query</code>, <code>annotate</code> and <code>dump</code>) changes what happens to a technology that fails a coverage criterion at a position. The criteria are <code>--min-pass</code>, <code>--min-observed</code>, <code>--min-quality-evidence</code> and the database's own <code>--min-covered</code>.</p>
+<p>By default only its non-carriers move to <code>N_NO_COVERAGE</code>, and they stay in AN. With the flag, <strong>the whole technology is dropped at that position, carriers and failed calls included</strong>, as if its BED did not cover it. AC, AN and <code>n_eligible</code> go down, and <code>N_NO_COVERAGE</code> is <code>0</code>. Technologies without a BED are never dropped.</p>
+<div class="admonition warning">
+<p class="admonition-title">AF is usually biased upwards</p>
+<p>Whether a technology is kept depends on its own carriers. The dropped ones are mostly those with few or no carriers, so the remaining AF is usually too high, above all for rare variants and small technologies. The flag helps when a technology in fact covers nothing at the position and many carriers would be expected in it. Do not treat it as a conservative estimate. AFQuery emits an <code>AfqueryWarning</code> each time the flag is used.</p>
+</div>
+<p>The example uses the eight samples of <a href="../../guides/manifest-format/#padding-capture-regions">Padding Capture Regions</a>. No <code>wes_v2</code> sample carries the variant:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:1500<span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:1500<span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span><span class="w"> </span>--exclude-no-coverage
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>chr1:1500 A&gt;G  AC=4  AN=16  AF=0.2500  AC_REF=12  n_eligible=8  N_HET=2  N_HOM_ALT=1  N_HEMI=0  N_HOM_REF=3  N_FAIL=0  N_NO_COVERAGE=2
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>chr1:1500 A&gt;G  AC=4  AN=12  AF=0.3333  AC_REF=8  n_eligible=6  N_HET=2  N_HOM_ALT=1  N_HEMI=0  N_HOM_REF=3  N_FAIL=0  N_NO_COVERAGE=0
+</code></pre></div>
+<p>If no eligible sample is left, <code>query</code> and <code>dump</code> omit the variant, and <code>annotate</code> writes <code>AFQUERY_AN=0</code>. A database built with <code>--min-covered</code> needs no other flag. With no active criterion the flag does nothing, and a warning says so.</p>
+<h3 id="groups-in-dump">Groups in <code>dump</code></h3>
+<p>In a disaggregated dump the query-time criteria are evaluated <strong>within each group</strong>, on its own carriers. A technology kept in the whole population can be dropped from a group, so the groups need not add up to the total.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>afquery<span class="w"> </span>dump<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--by-sex<span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span><span class="w"> </span>--exclude-no-coverage<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--chrom<span class="w"> </span>chr1<span class="w"> </span>--start<span class="w"> </span><span class="m">1500</span><span class="w"> </span>--end<span class="w"> </span><span class="m">1500</span>
+</code></pre></div>
+<p>Selected columns of the output:</p>
+<table>
+<thead>
+<tr>
+<th>Columns</th>
+<th>AC</th>
+<th>AN</th>
+<th>n_eligible</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>total</td>
+<td>4</td>
+<td>12</td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>_female</code></td>
+<td>4</td>
+<td>6</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>_male</code></td>
+<td>0</td>
+<td>2</td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p>No male <code>wes_v1</code> sample carries the variant, so that technology is dropped from the male group. It is kept in the total thanks to the female carriers. Only the build-time <code>--min-covered</code> gives the same verdict in all groups.</p>
+<hr />
+<h2 id="which-samples-are-counted">Which samples are counted</h2>
+<p>The criteria do not count the same samples of a technology:</p>
+<table>
+<thead>
+<tr>
+<th>Criterion</th>
+<th>Counts carriers among</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--min-pass</code>, <code>--min-observed</code>, <code>--min-quality-evidence</code></td>
+<td>the samples that are <strong>eligible at the position</strong>: selected by the filters and covered there</td>
+</tr>
+<tr>
+<td><code>--min-covered</code></td>
+<td><strong>every sample</strong> of the technology in the database</td>
+</tr>
+</tbody>
+</table>
+<p>Without padding, every sample of a kit is covered at the same positions. Then the only difference is the filters: <code>--min-pass 2</code> can fail for <code>--sex male</code> and hold for the whole cohort, while <code>--min-covered</code> gives one verdict for all queries.</p>
+<p>Different <a href="../../guides/manifest-format/#padding-capture-regions"><code>padding_bp</code></a> values in one kit add a difference in the flanks, where only the samples with enough margin are eligible. Suppose a kit has 100 samples, 10 of them with <code>padding_bp=100</code>, and a position 50 bp outside its regions:</p>
+<ul>
+<li>Only the 10 padded samples count in AN. The other 90 are not covered there, whatever the criteria.</li>
+<li><code>--min-pass 2</code> needs 2 PASS carriers <strong>among those 10</strong>. A threshold that is easy to meet inside the regions is much stricter in the flanks, so more samples move to <code>N_NO_COVERAGE</code>.</li>
+<li><code>--min-covered 2</code> also counts quality-passing carriers among the 90 unpadded samples. Callers often report variants outside the capture regions, so those calls can validate the position for the 10 padded samples, although the carriers themselves count in neither AC nor AN.</li>
+</ul>
+<p>In both cases one batch is evidence for another: the criteria are evaluated per technology, not per <code>padding_bp</code> value. If a batch should be judged on its own calls, register it under its own <code>tech_name</code>.</p>
+<hr />
 <h2 id="choosing-thresholds">Choosing thresholds</h2>
 <p>Three concrete profiles, ordered from cheapest to strictest:</p>
 <ul>
@@ -2385,7 +2508,9 @@ exits with a clear error:</p>
 <li>samples whose tech failed <code>--min-pass</code> / <code>--min-observed</code> at query time;</li>
 <li>samples whose tech failed <code>--min-quality-evidence</code>.</li>
 </ol>
-<p>Carriers are never included; the same sample is never counted twice.</p>
+<p>Carriers are never included; the same sample is never counted twice.
+With <code>--exclude-no-coverage</code>, the technologies failing any of these criteria are
+<a href="#excluding-uncovered-technologies">dropped entirely</a> instead.</p>
 <hr />
 <h2 id="next-steps">Next Steps</h2>
 <ul>
@@ -2457,8 +2582,6 @@ exits with a clear error:</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

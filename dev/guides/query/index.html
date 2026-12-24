@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1125,6 +1125,17 @@
         
       </ul>
     </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#confidence-intervals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Confidence Intervals
+      
+    </span>
+  </a>
   
 </li>
       
@@ -2332,7 +2343,7 @@ normalized, so <code>"1"</code> and <code>"chr1"</code> are equivalent.</p>
 <p>Query multiple positions at once from a file:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--from-file<span class="w"> </span>variants.tsv
 </code></pre></div>
-<p>The input file is a <strong>headerless TSV</strong> with columns <code>chrom pos [ref [alt]]</code> (ref and alt are optional):</p>
+<p>The input file is a <strong>headerless TSV</strong> with columns <code>chrom pos [ref [alt]]</code> (ref and alt are optional; without them, every variant at the position is returned):</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>chr1    925952  G   A
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>chr1    1014541 C   T
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>chrX    5000000 A   G
@@ -2376,13 +2387,23 @@ normalized, so <code>"1"</code> and <code>"chr1"</code> are equivalent.</p>
 <a id="__codelineno-11-19" name="__codelineno-11-19" href="#__codelineno-11-19"></a><span class="p">]</span>
 </code></pre></div>
 <hr />
+<h2 id="confidence-intervals">Confidence Intervals</h2>
+<p>Add <code>--ci</code> to get the 95 % interval of AF and the filtering allele frequency:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:1000<span class="w"> </span>--ci
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>chr1:1000 G&gt;A  AC=3  AN=2000  AF=0.0015  AC_REF=1997  n_eligible=1000  N_HET=3  N_HOM_ALT=0  N_HEMI=0  N_HOM_REF=997  N_FAIL=0  N_NO_COVERAGE=0  AF_CI_LOW=0.000309443  AF_CI_HIGH=0.00437732  FAF95=0.000408846
+</code></pre></div>
+<p>With <code>--format tsv</code> or <code>json</code> the three values are the last fields. See <a href="../../getting-started/understanding-output/#confidence-intervals-ci">Confidence Intervals</a> for their meaning and limits.</p>
+<hr />
 <h2 id="coverage-evidence-filters-no_coverage">Coverage-Evidence Filters (no_coverage)</h2>
 <p>By default AFQuery counts every BED-covered sample without a variant call as
 hom-ref. With standard variant-only VCFs that assumption can be wrong: a missing
 position may simply mean the sample was not sequenced deeply enough at that locus.
 Three optional flags let you trade hom-ref aggressiveness for confidence. Samples
 that fall below a threshold are reported in <strong>N_NO_COVERAGE</strong> instead of N_HOM_REF
-(they remain in <code>eligible</code> and <code>AN</code>).</p>
+(they remain in <code>eligible</code> and <code>AN</code>). To drop the whole failing technology
+instead, add <code>--exclude-no-coverage</code>. That
+<a href="../../advanced/coverage-evidence/#excluding-uncovered-technologies">usually biases AF upwards</a>.</p>
 <table>
 <thead>
 <tr>
@@ -2407,8 +2428,8 @@ that fall below a threshold are reported in <strong>N_NO_COVERAGE</strong> inste
 </table>
 <p><code>--min-pass</code> and <code>--min-observed</code> combine with AND (both must hold). Both
 default to <code>0</code>, which disables the gate.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--region<span class="w"> </span>chr1:900000-1000000<span class="w"> </span>--min-observed<span class="w"> </span><span class="m">2</span><span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--region<span class="w"> </span>chr1:900000-1000000<span class="w"> </span>--min-observed<span class="w"> </span><span class="m">2</span><span class="w"> </span>--min-pass<span class="w"> </span><span class="m">1</span>
 </code></pre></div>
 <p>At a biallelic site the genotype invariant becomes:
 <code>N_HET + N_HOM_ALT + N_HEMI + N_HOM_REF + N_FAIL + N_NO_COVERAGE = n_eligible</code>.
@@ -2422,12 +2443,12 @@ for when to reach for each flag.</p>
 <hr />
 <h2 id="sample-filtering">Sample Filtering</h2>
 <p>All query modes support the same filter options:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>afquery<span class="w"> </span>query<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="w">  </span>--db<span class="w"> </span>./db/<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="w">  </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="w">  </span>--phenotype<span class="w"> </span>E11.9<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="w">  </span>--sex<span class="w"> </span>female<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span>--tech<span class="w"> </span>wgs
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>afquery<span class="w"> </span>query<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>--db<span class="w"> </span>./db/<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span>--phenotype<span class="w"> </span>E11.9<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">  </span>--sex<span class="w"> </span>female<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">  </span>--tech<span class="w"> </span>wgs
 </code></pre></div>
 <p>Filters compose with AND:</p>
 <ul>
@@ -2448,11 +2469,11 @@ for when to reach for each flag.</p>
 <hr />
 <h2 id="comparing-af-across-subgroups">Comparing AF Across Subgroups</h2>
 <p>Run two queries and compare:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="c1"># Diabetic patients</span>
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--phenotype<span class="w"> </span>E11.9<span class="w"> </span>--format<span class="w"> </span>json
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="c1"># Healthy controls (exclude diabetic)</span>
-<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--phenotype<span class="w"> </span>^E11.9<span class="w"> </span>--format<span class="w"> </span>json
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># Diabetic patients</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--phenotype<span class="w"> </span>E11.9<span class="w"> </span>--format<span class="w"> </span>json
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="c1"># Healthy controls (exclude diabetic)</span>
+<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952<span class="w"> </span>--phenotype<span class="w"> </span>^E11.9<span class="w"> </span>--format<span class="w"> </span>json
 </code></pre></div>
 <p>For systematic comparison across many variants, consider <a href="../dump-export/">Bulk Export</a> with <code>--by-phenotype</code>, or see <a href="../../use-cases/cohort-stratification/">Cohort Stratification</a> for a worked multi-group comparison.</p>
 <hr />
@@ -2524,8 +2545,6 @@ for when to reach for each flag.</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

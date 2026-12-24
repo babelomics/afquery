@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2235,6 +2235,10 @@ the counts of each group, so the sums need no further correction. See
 <a href="../../getting-started/understanding-output/">Understanding Output</a> for the
 definition of each column.</p>
 <hr />
+<div class="admonition warning">
+<p class="admonition-title"><code>--exclude-no-coverage</code></p>
+<p>Do not sum groups of a dump made with <code>--exclude-no-coverage</code>. Each group drops technologies on <a href="../../advanced/coverage-evidence/#groups-in-dump">its own evidence</a>, so the sums need not match the total.</p>
+</div>
 <h2 id="frequencies">Frequencies</h2>
 <p>For a selection <code>S</code> of disjoint groups:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>AC(S)     = Σ AC_g
@@ -2396,8 +2400,6 @@ in <a href="../dump-export/#disaggregate-output">Bulk Export</a>.</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

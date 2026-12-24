@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2197,8 +2197,9 @@
 <p>A sample has a failed call at a position when its VCF holds, for any ALT allele there:</p>
 <ul>
 <li>a call carrying the ALT allele with <code>FILTER</code> other than <code>PASS</code> or <code>.</code>;</li>
-<li>a missing genotype (<code>./.</code>) at a site that failed a filter; or</li>
-<li>calls that carry more alleles than the sample has at the position, such as a heterozygous call (<code>0/1</code>) or two ALT alleles (<code>1/2</code>) on chrX non-PAR or chrY in a male. These are detected when the VCF is ingested, which logs a warning (see <a href="../ploidy-and-sex-chroms/#genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>).</li>
+<li>a missing genotype (<code>./.</code>) at a site that failed a filter;</li>
+<li>calls that carry more alleles than the sample has at the position, such as a heterozygous call (<code>0/1</code>) or two ALT alleles (<code>1/2</code>) on chrX non-PAR or chrY in a male. These are detected when the VCF is ingested, which logs a warning (see <a href="../ploidy-and-sex-chroms/#genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>); or</li>
+<li>the same variant (same REF and ALT) repeated with different genotypes, such as <code>0/1</code> and <code>1/1</code>, or <code>0/0</code> and <code>0/1</code>, since there is no telling which is right. It logs the same warning. Repeated records that agree count once, and records with different ALTs, as in a split multi-allelic site, are not repeats. <a href="../../getting-started/preprocessing/"><code>normalize_vcf.sh</code></a> keeps only the first record of a repeated variant, so nothing is left to compare in its output.</li>
 </ul>
 <p>These samples are stored in the variant's <code>fail_bitmap</code> and reported as <code>N_FAIL</code>. A homozygous-reference call (<code>0/0</code>) is never stored, so at a failed site it would count as hom-ref; <a href="../../getting-started/preprocessing/"><code>normalize_vcf.sh</code></a> avoids this by masking every genotype at a failed site as missing.</p>
 <hr />
@@ -2300,8 +2301,6 @@
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

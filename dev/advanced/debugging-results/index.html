@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2267,9 +2267,9 @@
 </thead>
 <tbody>
 <tr>
-<td>Chromosome normalization</td>
-<td><code>afquery query --db ./db/ --chrom 1 ...</code> vs <code>--chrom chr1</code></td>
-<td>Database may use <code>chr1</code> while you're querying <code>1</code> (or vice versa). Check <code>manifest.json</code> for <code>genome_build</code>.</td>
+<td>Chromosome name and build</td>
+<td><code>afquery query --db ./db/ --locus 1:12345678</code> vs <code>--locus chr1:12345678</code></td>
+<td>Both forms name the same chromosome and give the same answer. If neither does, check <code>genome_build</code> in <code>manifest.json</code>: the position may come from another build.</td>
 </tr>
 <tr>
 <td>Position exists in database</td>
@@ -2551,8 +2551,6 @@
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

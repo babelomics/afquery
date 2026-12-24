@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2294,7 +2294,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--manifest</code></td>
 <td>TEXT</td>
 <td><strong>required</strong></td>
-<td>Path to TSV manifest file</td>
+<td>Path to TSV manifest file. It may have a <a href="../../guides/manifest-format/#padding-capture-regions"><code>padding_bp</code></a> column.</td>
 </tr>
 <tr>
 <td><code>--output-dir</code></td>
@@ -2312,7 +2312,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--threads</code></td>
 <td>INTEGER</td>
 <td>all CPUs</td>
-<td>Worker threads for the ingest phase (VCF parsing)</td>
+<td>Parallel processes for the ingest phase (VCF parsing), and DuckDB threads to merge the samples. Also the upper limit of <code>--build-threads</code></td>
 </tr>
 <tr>
 <td><code>--build-threads</code></td>
@@ -2336,13 +2336,13 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--bed-dir</code></td>
 <td>TEXT</td>
 <td>None</td>
-<td>Directory containing BED files for WES technologies</td>
+<td>Directory with one <code>&lt;tech_name&gt;.bed</code> per non-WGS technology. Each sample's <code>padding_bp</code> widens these regions.</td>
 </tr>
 <tr>
 <td><code>--force</code></td>
 <td>flag</td>
 <td>False</td>
-<td>Delete any partial results and restart from scratch</td>
+<td>Delete the database or partial results in <code>--output-dir</code> and start from scratch</td>
 </tr>
 <tr>
 <td><code>--db-version</code></td>
@@ -2483,6 +2483,18 @@ taken from the Git release tag at build time. In an editable install
 <td>Count samples with a failed call at the position (<code>N_FAIL</code>) as hom-ref in AN instead of leaving them out. See <a href="../../advanced/filter-pass-tracking/#counting-failed-calls-as-reference">FILTER=PASS Tracking</a>.</td>
 </tr>
 <tr>
+<td><code>--exclude-no-coverage</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See <a href="../../advanced/coverage-evidence/#excluding-uncovered-technologies">Excluding uncovered technologies</a>.</td>
+</tr>
+<tr>
+<td><code>--ci</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Add <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code>. See <a href="../../getting-started/understanding-output/#confidence-intervals-ci">Confidence Intervals</a>.</td>
+</tr>
+<tr>
 <td><code>--no-warn</code></td>
 <td>flag</td>
 <td>False</td>
@@ -2521,7 +2533,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--output</code></td>
 <td>TEXT</td>
 <td><strong>required</strong></td>
-<td>Output annotated VCF file</td>
+<td>Output annotated VCF file, other than the input. Compressed if it ends in <code>.vcf.gz</code>, BCF if in <code>.bcf</code></td>
 </tr>
 <tr>
 <td><code>--phenotype</code></td>
@@ -2545,7 +2557,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--threads</code></td>
 <td>INTEGER</td>
 <td>all CPUs</td>
-<td>Number of worker threads for parallel annotation</td>
+<td>Parallel workers. Each is a process that uses one thread, so this is the number of cores used</td>
 </tr>
 <tr>
 <td><code>-v, --verbose</code></td>
@@ -2578,6 +2590,18 @@ taken from the Git release tag at build time. In an editable install
 <td>Count samples with a failed call at the position (<code>N_FAIL</code>) as hom-ref in AN instead of leaving them out. See <a href="../../advanced/filter-pass-tracking/#counting-failed-calls-as-reference">FILTER=PASS Tracking</a>.</td>
 </tr>
 <tr>
+<td><code>--exclude-no-coverage</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See <a href="../../advanced/coverage-evidence/#excluding-uncovered-technologies">Excluding uncovered technologies</a>.</td>
+</tr>
+<tr>
+<td><code>--ci</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Add <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code>. See <a href="../../getting-started/understanding-output/#confidence-intervals-ci">Confidence Intervals</a>.</td>
+</tr>
+<tr>
 <td><code>--no-warn</code></td>
 <td>flag</td>
 <td>False</td>
@@ -2587,7 +2611,8 @@ taken from the Git release tag at build time. In an editable install
 </table>
 <p>The annotated VCF gains <code>AFQUERY_AC</code>, <code>AFQUERY_AN</code>, <code>AFQUERY_AF</code>, <code>AFQUERY_AC_REF</code>,
 <code>AFQUERY_N_HET</code>, <code>AFQUERY_N_HOM_ALT</code>, <code>AFQUERY_N_HEMI</code>, <code>AFQUERY_N_HOM_REF</code>,
-<code>AFQUERY_N_FAIL</code>, and <code>AFQUERY_N_NO_COVERAGE</code> INFO fields
+<code>AFQUERY_N_FAIL</code>, and <code>AFQUERY_N_NO_COVERAGE</code> INFO fields. With <code>--ci</code> it also gains
+<code>AFQUERY_AF_CI_LOW</code>, <code>AFQUERY_AF_CI_HIGH</code> and <code>AFQUERY_FAF95</code>
 (see <a href="../../guides/annotate-vcf/#added-info-fields">Annotate a VCF</a>).</p>
 <hr />
 <h2 id="dump">dump</h2>
@@ -2680,7 +2705,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--threads</code></td>
 <td>INTEGER</td>
 <td>all CPUs</td>
-<td>Number of worker threads for parallel export</td>
+<td>Parallel workers. Each is a process that uses one thread, so this is the number of cores used</td>
 </tr>
 <tr>
 <td><code>--all-variants</code></td>
@@ -2717,6 +2742,12 @@ taken from the Git release tag at build time. In an editable install
 <td>flag</td>
 <td>False</td>
 <td>Count samples with a failed call at the position (<code>N_FAIL</code>) as hom-ref in AN instead of leaving them out. See <a href="../../advanced/filter-pass-tracking/#counting-failed-calls-as-reference">FILTER=PASS Tracking</a>.</td>
+</tr>
+<tr>
+<td><code>--exclude-no-coverage</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See <a href="../../advanced/coverage-evidence/#excluding-uncovered-technologies">Excluding uncovered technologies</a>.</td>
 </tr>
 </tbody>
 </table>
@@ -2821,7 +2852,7 @@ See <a href="../../guides/dump-export/#disaggregate-output">Bulk Export</a> and
 <p>Add samples, remove samples, update sample metadata, or compact the database.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>afquery update-db [OPTIONS]
 </code></pre></div>
-<p>At least one of <code>--remove-samples</code>, <code>--add-samples</code>, <code>--compact</code>, <code>--update-sample</code>, or <code>--update-samples-file</code> must be provided. Operations execute in order: remove → update-metadata → add → compact.</p>
+<p>At least one of <code>--remove-samples</code>, <code>--add-samples</code>, <code>--compact</code>, <code>--recover</code>, <code>--update-sample</code>, or <code>--update-samples-file</code> must be provided. Operations execute in order: remove → update-metadata → add → compact. Each one is applied completely or not at all. See <a href="../../guides/update-database/#interrupted-updates">Interrupted Updates</a>.</p>
 <table>
 <thead>
 <tr>
@@ -2848,13 +2879,19 @@ See <a href="../../guides/dump-export/#disaggregate-output">Bulk Export</a> and
 <td><code>--add-samples</code></td>
 <td>PATH</td>
 <td>None</td>
-<td>Manifest TSV of new samples to add. Repeatable for multiple manifests.</td>
+<td>Manifest TSV of new samples to add. Repeatable for multiple manifests. It may have a <a href="../../guides/update-database/#padding-of-new-samples"><code>padding_bp</code></a> column.</td>
 </tr>
 <tr>
 <td><code>--compact</code></td>
 <td>flag</td>
 <td>False</td>
 <td>Remove dead bits from removed samples to reclaim disk space</td>
+</tr>
+<tr>
+<td><code>--recover</code></td>
+<td>flag</td>
+<td>False</td>
+<td>Complete an update that was interrupted while its files were being put in place. Any other update does it too.</td>
 </tr>
 <tr>
 <td><code>--update-sample</code></td>
@@ -2896,13 +2933,13 @@ See <a href="../../guides/dump-export/#disaggregate-output">Bulk Export</a> and
 <td><code>--tmp-dir</code></td>
 <td>TEXT</td>
 <td>system temp</td>
-<td>Temporary directory for intermediate files</td>
+<td>Temporary directory for intermediate files. Created if it does not exist.</td>
 </tr>
 <tr>
 <td><code>--bed-dir</code></td>
 <td>TEXT</td>
 <td>None</td>
-<td>Directory containing BED files for WES technologies</td>
+<td>Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning.</td>
 </tr>
 <tr>
 <td><code>--db-version</code></td>
@@ -3156,8 +3193,6 @@ See <a href="../../guides/dump-export/#disaggregate-output">Bulk Export</a> and
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

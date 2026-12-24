@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -1021,6 +1021,17 @@
     <span class="md-ellipsis">
       
         BED File Format
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#padding-capture-regions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Padding Capture Regions
       
     </span>
   </a>
@@ -2234,9 +2245,15 @@
 </tr>
 <tr>
 <td><code>phenotype_codes</code></td>
-<td>No</td>
+<td>Yes</td>
 <td>string</td>
 <td>Comma-separated phenotype codes for this sample (arbitrary strings, e.g., <code>E11.9,control</code>).</td>
+</tr>
+<tr>
+<td><code>padding_bp</code></td>
+<td>No</td>
+<td>integer ≥ 0</td>
+<td>Margin in bp added to each side of the capture regions, for this sample only. Empty or missing means <code>0</code>. See <a href="#padding-capture-regions">Padding Capture Regions</a>.</td>
 </tr>
 </tbody>
 </table>
@@ -2246,12 +2263,12 @@
 <a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>SAMP_001    /data/vcfs/SAMP_001.vcf.gz  female  wgs E11.9,I10
 <a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>SAMP_002    /data/vcfs/SAMP_002.vcf.gz  male    wgs E11.9
 <a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>SAMP_003    /data/vcfs/SAMP_003.vcf.gz  female  wes_v1  I10
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>SAMP_004    /data/vcfs/SAMP_004.vcf.gz  male    wes_v1
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>SAMP_004    /data/vcfs/SAMP_004.vcf.gz  male    wes_v1  control
 <a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>SAMP_005    /data/vcfs/SAMP_005.vcf.gz  female  wgs E11.9,I10,N18.3
 </code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Header row required</p>
-<p>The first row must be the header with exactly these column names.</p>
+<p>The first row must be the header with exactly these column names. Only <code>padding_bp</code> can be left out.</p>
 </div>
 <hr />
 <h2 id="phenotype-codes">Phenotype Codes</h2>
@@ -2268,7 +2285,7 @@
 <li>Technology subgroups (e.g., <code>panel_v1</code>, <code>panel_v2</code>)</li>
 </ul>
 <p>Multiple codes per sample can be provided (comma-separated, no spaces)
-Samples with no phenotype can leave the <code>phenotype_codes</code> column empty</p>
+Every sample needs at least one code. An empty cell stops the build with <code>phenotype_codes is empty for sample '...'</code>. Use a generic tag such as <code>control</code> for samples with no phenotype.</p>
 <div class="admonition important phenotype filtering">
 <p class="admonition-title">Important</p>
 <p><code>phenotype_codes</code> are stored as-is and matched exactly in queries (case-sensitive)</p>
@@ -2301,11 +2318,48 @@ in the manifest (no BED file required for WGS).</p>
 <h2 id="bed-file-format">BED File Format</h2>
 <p>BED files for WES capture regions must be:</p>
 <ul>
+<li>Plain text, not compressed with gzip</li>
 <li><strong>0-based, half-open</strong> coordinates (standard BED format)</li>
 <li>Tab-separated with at least 3 columns: <code>chrom</code>, <code>start</code>, <code>end</code></li>
+<li>With or without header lines: comments (<code>#</code>) and <code>browser</code> and <code>track</code> lines, as in Agilent files, are ignored</li>
+<li>Free of other lines: one that is neither a region nor a header line (a missing or misspelled coordinate, spaces instead of tabs) stops the build with its line number. Only the first line may hold column names. Quotes are read as ordinary text</li>
 <li>Chromosome names matching your VCF style (<code>chr1</code> or <code>1</code>)</li>
 <li>Named <code>&lt;tech_name&gt;.bed</code> (exact match to the <code>tech_name</code> column in the manifest)</li>
 </ul>
+<hr />
+<h2 id="padding-capture-regions">Padding Capture Regions</h2>
+<p>Callers often report variants in the flanks of the capture targets. The optional <code>padding_bp</code> column widens the regions of the kit BED by that many bases on each side. A padded sample is eligible there and counts in AN.</p>
+<p>The margin belongs to the sample, not to the kit. Samples of one kit can have different margins, for example when sequencing batches cover the flanks differently.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>sample_name vcf_path    sex tech_name   phenotype_codes padding_bp
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>S01 vcfs/S01.vcf    female  wgs control 
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>S02 vcfs/S02.vcf    male    wgs control 
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>S03 vcfs/S03.vcf    female  wes_v1  control 
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>S04 vcfs/S04.vcf    male    wes_v1  control 0
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>S05 vcfs/S05.vcf    female  wes_v1  control 100
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>S06 vcfs/S06.vcf    male    wes_v1  control 100
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>S07 vcfs/S07.vcf    female  wes_v2  control 
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>S08 vcfs/S08.vcf    male    wes_v2  control 
+</code></pre></div>
+<p>Here both kits have one region, <code>chr1 1000 2000</code>. Position 2050 is 50 bp past its end, so only the two WGS samples and the two samples with <code>padding_bp=100</code> are eligible:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:1500
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:2050
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>chr1:1500 A&gt;G  AC=4  AN=16  AF=0.2500  AC_REF=12  n_eligible=8  N_HET=2  N_HOM_ALT=1  N_HEMI=0  N_HOM_REF=5  N_FAIL=0  N_NO_COVERAGE=0
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>chr1:2050 C&gt;T  AC=2  AN=8  AF=0.2500  AC_REF=6  n_eligible=4  N_HET=2  N_HOM_ALT=0  N_HEMI=0  N_HOM_REF=2  N_FAIL=0  N_NO_COVERAGE=0
+</code></pre></div>
+<p>Rules:</p>
+<ul>
+<li>The value is a whole number from 0 to 250000000.</li>
+<li>WGS samples have no capture regions, so a value above 0 is an error:
+  <div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>Error: Line 2: padding_bp 10 is not valid for 'wgs', which has no capture regions; leave it empty or use 0
+</code></pre></div></li>
+<li>The column name must be exactly <code>padding_bp</code>. A similar one, such as <code>padding</code>, is ignored with a warning.</li>
+<li>The stored capture regions are those of the BED. The margin is applied when querying.</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Older releases</p>
+<p>A database with padded samples cannot be queried with afquery 0.8.0 or earlier. Do not update it with those releases either: they may run without an error and ignore the margins. See <a href="../update-database/#padding-of-new-samples">Update a Database</a>.</p>
+</div>
 <hr />
 <h2 id="common-mistakes">Common Mistakes</h2>
 <table>
@@ -2326,6 +2380,11 @@ in the manifest (no BED file required for WGS).</p>
 <td>Duplicate <code>sample_name</code></td>
 <td>Ingest error</td>
 <td>Each sample must have a unique name</td>
+</tr>
+<tr>
+<td><code>padding_bp</code> above 0 on a WGS sample</td>
+<td>Manifest error</td>
+<td>Leave the cell empty or use <code>0</code></td>
 </tr>
 <tr>
 <td>Wrong sex value</td>
@@ -2410,8 +2469,6 @@ in the manifest (no BED file required for WGS).</p>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

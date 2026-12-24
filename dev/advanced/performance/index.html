@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2415,7 +2415,7 @@
 <a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
 </code></pre></div>
 <h3 id="ingest-phase">Ingest Phase</h3>
-<p>The <code>--threads</code> option (distinct from <code>--build-threads</code>) controls VCF parsing parallelism. It uses <code>ProcessPoolExecutor</code> with one process per sample. Set to the number of I/O-bound cores available:</p>
+<p>The <code>--threads</code> option (distinct from <code>--build-threads</code>) controls VCF parsing parallelism. It uses <code>ProcessPoolExecutor</code>, each process reading one sample at a time. Set to the number of I/O-bound cores available. It also limits the later phases: the build never runs more than <code>--threads</code> workers, whatever <code>--build-threads</code> says.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--threads<span class="w"> </span><span class="m">32</span><span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
 </code></pre></div>
 <hr />
@@ -2477,6 +2477,7 @@
 </table>
 <h3 id="duckdb-connection">DuckDB Connection</h3>
 <p>AFQuery opens a <strong>fresh DuckDB connection per query call</strong> and closes it before return. This is intentional for thread safety — connections are not reused. If you are calling <code>db.query()</code> in a tight loop, the per-connection overhead (~5 ms) may become significant.</p>
+<p>A point query uses one DuckDB thread. Region and batch queries, which may read many files, use up to 8.</p>
 <p>For high-throughput batch workloads, use <code>db.query_batch()</code> or <code>db.query_region()</code> to amortize connection overhead over many variants.</p>
 <h3 id="cold-vs-warm-queries">Cold vs Warm Queries</h3>
 <p>The first query on a chromosome reads Parquet data from disk into OS cache. Subsequent queries on the same chromosome benefit from the OS page cache. On systems with sufficient RAM, warm query times are order-of-magnitude faster.</p>
@@ -2487,7 +2488,7 @@
 <hr />
 <h2 id="annotation">Annotation</h2>
 <h3 id="thread-scaling_1">Thread Scaling</h3>
-<p><code>afquery annotate</code> parallelizes variant annotation across <code>--threads</code> workers. Scaling is near-linear up to the number of available cores:</p>
+<p><code>afquery annotate</code> parallelizes variant annotation across <code>--threads</code> workers, each a process with a single thread. Scaling is near-linear up to the number of available cores:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># 4-core machine</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>afquery<span class="w"> </span>annotate<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--input<span class="w"> </span>variants.vcf<span class="w"> </span>--output<span class="w"> </span>annotated.vcf<span class="w"> </span>--threads<span class="w"> </span><span class="m">4</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
@@ -2601,8 +2602,6 @@
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>

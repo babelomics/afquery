@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -61,7 +61,7 @@
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2306,7 +2306,7 @@
 <td><code>AFQUERY_N_FAIL</code></td>
 <td>Integer</td>
 <td>1 (per site)</td>
-<td>Eligible samples with a failed call (FILTER≠PASS, or a genotype inconsistent with the sample's ploidy) for any ALT allele at the position, each counted once. Excluded from AC and AN. Mutually exclusive with N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF.</td>
+<td>Eligible samples with a failed call (FILTER≠PASS, a genotype inconsistent with the sample's ploidy, or a variant repeated with different genotypes) for any ALT allele at the position, each counted once. Excluded from AC and AN. Mutually exclusive with N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF.</td>
 </tr>
 <tr>
 <td><code>AFQUERY_N_NO_COVERAGE</code></td>
@@ -2316,6 +2316,14 @@
 </tr>
 </tbody>
 </table>
+<p>With <code>--ci</code>, three more Float fields are added, one value per ALT:</p>
+<ul>
+<li><code>AFQUERY_AF_CI_LOW</code> and <code>AFQUERY_AF_CI_HIGH</code>: 95 % Clopper-Pearson interval of <code>AFQUERY_AF</code>.</li>
+<li><code>AFQUERY_FAF95</code>: filtering allele frequency at 95 % confidence, <code>0</code> if <code>AFQUERY_AC</code> ≤ 1.</li>
+</ul>
+<p>They are <code>.</code> when <code>AFQUERY_AN=0</code>. See <a href="../../getting-started/understanding-output/#confidence-intervals-ci">Confidence Intervals</a>.</p>
+<p>With <code>--exclude-no-coverage</code>, technologies that fail a coverage criterion are <a href="../../advanced/coverage-evidence/#excluding-uncovered-technologies">left out of every field</a>, which usually biases AF upwards.</p>
+<p>If the input already has <code>AFQUERY_*</code> fields, they are removed along with their header lines, so the output only holds values from the last run. To keep two annotations (e.g. two cohorts), rename the fields of the first with <code>bcftools annotate --rename-annots</code> before running the second.</p>
 <div class="admonition note">
 <p class="admonition-title">Multi-allelic sites</p>
 <p>Number=A fields have one value per ALT allele (comma-separated for multi-allelic sites). Number=1 fields are shared across all ALT alleles at the same position.</p>
@@ -2342,7 +2350,7 @@
 <a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--output<span class="w"> </span>annotated.vcf<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--threads<span class="w"> </span><span class="m">8</span>
 </code></pre></div>
-<p>For large VCFs (100K+ variants), set <code>--threads</code> to the number of available cores.</p>
+<p>For large VCFs (100K+ variants), set <code>--threads</code> to the number of available cores. Each worker is a process that uses one thread, so <code>--threads 8</code> never uses more than 8 cores. Without the option there is one worker per core of the machine: on a shared machine or in a cluster job, always set it to the cores you were given. There is at most one worker per chromosome and 1-Mbp bucket with variants in the VCF.</p>
 <hr />
 <h2 id="using-annotated-output">Using Annotated Output</h2>
 <h3 id="bcftools">BCFtools</h3>
@@ -2436,8 +2444,6 @@
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
-      
-        <script src="../../js/print-site.js"></script>
       
     
   </body>
