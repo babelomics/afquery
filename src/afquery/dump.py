@@ -1,4 +1,5 @@
 import csv
+import io
 import itertools
 import logging
 import os
@@ -302,6 +303,21 @@ def _dump_bucket_worker(
     return sorted(result_rows, key=lambda r: (r["pos"], r["alt"]))
 
 
+def _dump_bucket_csv(fieldnames, *args):
+    """Rows of one bucket as CSV text, and how many there are.
+
+    ``args`` are those of _dump_bucket_worker. The text is built in the worker
+    so that the main process only has to write it, in genomic order.
+    """
+    rows = _dump_bucket_worker(*args)
+    buf = io.StringIO()
+    # None is written as an empty cell
+    csv.writer(buf, lineterminator="\n").writerows(
+        [row[f] for f in fieldnames] for row in rows
+    )
+    return buf.getvalue(), len(rows)
+
+
 def dump_database(
     engine,
     output,
@@ -398,12 +414,12 @@ def dump_database(
     )
 
     # Collect results in work-unit order (preserves genomic order)
-    unit_results: dict[int, list[dict]] = {}
+    unit_results: dict[int, tuple[str, int]] = {}
 
     if effective == 1:
         for idx, (chrom, bid) in enumerate(work_units):
-            unit_results[idx] = _dump_bucket_worker(
-                db_path, chrom, bid, base_sf, groups, pos_start, pos_end,
+            unit_results[idx] = _dump_bucket_csv(
+                fieldnames, db_path, chrom, bid, base_sf, groups, pos_start, pos_end,
                 include_ac_zero,
             )
             logger.debug("  [dump] %s/bucket_%d: done", chrom, bid)
@@ -411,8 +427,8 @@ def dump_database(
         with ProcessPoolExecutor(max_workers=effective) as executor:
             futures = {
                 executor.submit(
-                    _dump_bucket_worker,
-                    db_path, chrom, bid, base_sf, groups,
+                    _dump_bucket_csv,
+                    fieldnames, db_path, chrom, bid, base_sf, groups,
                     pos_start, pos_end, include_ac_zero,
                 ): idx
                 for idx, (chrom, bid) in enumerate(work_units)
@@ -434,25 +450,16 @@ def dump_database(
         close_output = True
 
     try:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore",
-                                lineterminator="\n")
-        writer.writeheader()
+        csv.writer(fh, lineterminator="\n").writerow(fieldnames)
 
         n_rows = 0
         n_chroms_written = set()
         for idx in range(len(work_units)):
-            rows = unit_results.get(idx, [])
-            chrom, _ = work_units[idx]
-            for row in rows:
-                # Convert None → "" for CSV
-                csv_row = {
-                    k: ("" if v is None else v)
-                    for k, v in row.items()
-                    if k in fieldnames
-                }
-                writer.writerow(csv_row)
-                n_rows += 1
-                n_chroms_written.add(chrom)
+            text, n = unit_results.pop(idx)
+            fh.write(text)
+            n_rows += n
+            if n:
+                n_chroms_written.add(work_units[idx][0])
     finally:
         if close_output:
             fh.close()
