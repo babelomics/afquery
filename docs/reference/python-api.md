@@ -37,7 +37,7 @@ CLI flags of the same name:
 |-----------|---------|-------------|
 | `min_pass`, `min_observed`, `min_quality_evidence` | `0` | Coverage-evidence gates. See [Coverage Evidence](../advanced/coverage-evidence.md). |
 | `fail_as_ref` | `False` | Count samples with a failed call as hom-ref in AN. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
-| `exclude_no_coverage` | `False` | Drop technologies failing a coverage criterion, carriers included. Biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `exclude_no_coverage` | `False` | Drop technologies failing a coverage criterion, carriers included. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 
 `variant_info` accepts the coverage-evidence gates only.
 

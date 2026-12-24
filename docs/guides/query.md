@@ -171,7 +171,7 @@ Three optional flags let you trade hom-ref aggressiveness for confidence. Sample
 that fall below a threshold are reported in **N_NO_COVERAGE** instead of N_HOM_REF
 (they remain in `eligible` and `AN`). To drop the whole failing technology
 instead, add `--exclude-no-coverage`. That
-[biases AF upwards](../advanced/coverage-evidence.md#excluding-uncovered-technologies).
+[usually biases AF upwards](../advanced/coverage-evidence.md#excluding-uncovered-technologies).
 
 | Flag | Meaning |
 |------|---------|

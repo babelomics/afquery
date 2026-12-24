@@ -71,7 +71,7 @@ Exactly one of `--locus`, `--region`, or `--from-file` must be provided.
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries (`het\|hom\|hemi\|fail`) per partially-covered tech for hom-ref to be assumed. (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
-| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 | `--ci` | flag | False | Add `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci). |
 | `--no-warn` | flag | False | Suppress warnings for unknown phenotypes, technologies, and chromosomes |
 
@@ -99,7 +99,7 @@ afquery annotate [OPTIONS]
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries per partially-covered tech (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
-| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 | `--ci` | flag | False | Add `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci). |
 | `--no-warn` | flag | False | Suppress warnings for unknown phenotypes, technologies, and chromosomes |
 
@@ -140,7 +140,7 @@ afquery dump [OPTIONS]
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries per partially-covered tech (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
-| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 
 CSV columns: `chrom,pos,ref,alt,AC,AN,AF,AC_REF,n_eligible,N_HET,N_HOM_ALT,N_HEMI,N_HOM_REF,N_FAIL,N_NO_COVERAGE`.
 Each disaggregation group adds the same columns from `AC` onwards, suffixed

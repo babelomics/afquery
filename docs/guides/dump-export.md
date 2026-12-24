@@ -89,7 +89,7 @@ the PARs or on chrY. With `--by-sex`, `N_HEMI_female` is always `0`.
 `N_NO_COVERAGE` is always emitted but is `0` unless a coverage-evidence
 filter is active (see [Coverage Evidence](../advanced/coverage-evidence.md)).
 With [`--exclude-no-coverage`](../advanced/coverage-evidence.md#excluding-uncovered-technologies),
-technologies failing a coverage criterion are removed, which biases AF upwards.
+technologies failing a coverage criterion are removed, which usually biases AF upwards.
 The criterion is evaluated per group, so the groups need not add up to the total.
 `dump` has no `--ci` option.
 

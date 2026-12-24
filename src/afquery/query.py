@@ -404,7 +404,7 @@ class QueryEngine:
         if (sf.min_pass > 0 or sf.min_observed > 0 or sf.min_quality_evidence > 0
                 or self._min_covered() > 0):
             msg = (
-                "exclude_no_coverage biases AF upwards: whether a technology is kept at a "
+                "exclude_no_coverage usually biases AF upwards: whether a technology is kept at a "
                 "position depends on its carriers there, so the ones dropped are mostly "
                 "those with few or no carriers."
             )

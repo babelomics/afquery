@@ -202,7 +202,7 @@ _EXCLUDE_NO_COVERAGE_HELP = (
     "Where a WES tech fails an active coverage criterion (--min-pass, --min-observed, "
     "--min-quality-evidence, or the --min-covered of the database), drop all its samples, "
     "carriers included, as if its BED did not cover the position: AC, AN and n_eligible go "
-    "down and N_NO_COVERAGE is 0. This biases AF upwards. (default: false)"
+    "down and N_NO_COVERAGE is 0. This usually biases AF upwards. (default: false)"
 )
 
 _CI_HELP = (

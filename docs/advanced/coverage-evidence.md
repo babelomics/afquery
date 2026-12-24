@@ -162,8 +162,8 @@ Re-create with --min-dp / --min-gq to use --min-quality-evidence.
 
 By default only its non-carriers move to `N_NO_COVERAGE`, and they stay in AN. With the flag, **the whole technology is dropped at that position, carriers and failed calls included**, as if its BED did not cover it. AC, AN and `n_eligible` go down, and `N_NO_COVERAGE` is `0`. Technologies without a BED are never dropped.
 
-!!! warning "AF is biased upwards"
-    Whether a technology is kept depends on its own carriers. The dropped ones are mostly those with few or no carriers, so the remaining AF is too high on average. Do not treat it as a conservative estimate. AFQuery emits an `AfqueryWarning` each time the flag is used.
+!!! warning "AF is usually biased upwards"
+    Whether a technology is kept depends on its own carriers. The dropped ones are mostly those with few or no carriers, so the remaining AF is usually too high, above all for rare variants and small technologies. The flag helps when a technology in fact covers nothing at the position and many carriers would be expected in it. Do not treat it as a conservative estimate. AFQuery emits an `AfqueryWarning` each time the flag is used.
 
 The example uses the eight samples of [Padding Capture Regions](../guides/manifest-format.md#padding-capture-regions). No `wes_v2` sample carries the variant:
 
