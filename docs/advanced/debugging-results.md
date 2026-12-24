@@ -12,7 +12,7 @@ AN=0 means no eligible samples at the queried position. Work through these check
 
 | Check | Command | What to look for |
 |-------|---------|-----------------|
-| Chromosome normalization | `afquery query --db ./db/ --chrom 1 ...` vs `--chrom chr1` | Database may use `chr1` while you're querying `1` (or vice versa). Check `manifest.json` for `genome_build`. |
+| Chromosome name and build | `afquery query --db ./db/ --locus 1:12345678` vs `--locus chr1:12345678` | Both forms name the same chromosome and give the same answer. If neither does, check `genome_build` in `manifest.json`: the position may come from another build. |
 | Position exists in database | `afquery query --db ./db/ --locus chr1:12345678` | If no result at all, the variant was not observed in any sample during ingestion. |
 | BED coverage (WES) | `afquery info --db ./db/` | If all eligible samples are WES and the position is outside capture regions, AN=0 is correct. |
 | Sample filter too restrictive | Remove `--phenotype` and `--sex` filters | Query with no filters first. If AN>0 without filters, the filter is excluding all samples. |
