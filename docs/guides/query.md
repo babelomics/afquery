@@ -78,7 +78,7 @@ Query multiple positions at once from a file:
 afquery query --db ./db/ --from-file variants.tsv
 ```
 
-The input file is a **headerless TSV** with columns `chrom pos [ref [alt]]` (ref and alt are optional):
+The input file is a **headerless TSV** with columns `chrom pos [ref [alt]]` (ref and alt are optional; without them, every variant at the position is returned):
 
 ```tsv
 chr1	925952	G	A
@@ -146,6 +146,22 @@ afquery query --db ./db/ --locus chr1:925952 --format json
 
 ---
 
+## Confidence Intervals
+
+Add `--ci` to get the 95 % interval of AF and the filtering allele frequency:
+
+```bash
+afquery query --db ./db/ --locus chr1:1000 --ci
+```
+
+```
+chr1:1000 G>A  AC=3  AN=2000  AF=0.0015  AC_REF=1997  n_eligible=1000  N_HET=3  N_HOM_ALT=0  N_HEMI=0  N_HOM_REF=997  N_FAIL=0  N_NO_COVERAGE=0  AF_CI_LOW=0.000309443  AF_CI_HIGH=0.00437732  FAF95=0.000408846
+```
+
+With `--format tsv` or `json` the three values are the last fields. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci) for their meaning and limits.
+
+---
+
 ## Coverage-Evidence Filters (no_coverage)
 
 By default AFQuery counts every BED-covered sample without a variant call as
@@ -153,7 +169,9 @@ hom-ref. With standard variant-only VCFs that assumption can be wrong: a missing
 position may simply mean the sample was not sequenced deeply enough at that locus.
 Three optional flags let you trade hom-ref aggressiveness for confidence. Samples
 that fall below a threshold are reported in **N_NO_COVERAGE** instead of N_HOM_REF
-(they remain in `eligible` and `AN`).
+(they remain in `eligible` and `AN`). To drop the whole failing technology
+instead, add `--exclude-no-coverage`. That
+[usually biases AF upwards](../advanced/coverage-evidence.md#excluding-uncovered-technologies).
 
 | Flag | Meaning |
 |------|---------|

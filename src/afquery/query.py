@@ -1,16 +1,18 @@
 import json
 import sqlite3
+from bisect import bisect_left
 import warnings
 from pathlib import Path
 from typing import NamedTuple
 
-import duckdb
 from pyroaring import BitMap
 
 from . import storage
 from .bitmaps import deserialize
-from .capture import CaptureIndex, describe_capture_problem, load_capture_indices
-from .constants import normalize_chrom, ALL_CHROMS, CHROM_ORDER
+from .capture import (
+    CaptureIndex, describe_capture_problem, load_capture_indices, load_sample_padding,
+)
+from .constants import normalize_allele, normalize_chrom, ALL_CHROMS, CHROM_ORDER
 from .models import AfqueryWarning, QueryParams, QueryResult, SampleCarrier, VariantKey, Sample, Technology, SampleFilter
 from .ploidy import classify_carriers, is_par, split_ploidy
 
@@ -71,6 +73,8 @@ def _parse_schema_version(s: str) -> tuple[int, ...]:
 class QueryEngine:
     def __init__(self, db_path: str):
         self._db = Path(db_path)
+        self._state = storage.file_state(self._db)
+        storage.check_readable(self._db)
         self._manifest = json.loads((self._db / "manifest.json").read_text())
         self._genome_build = self._manifest["genome_build"]
         self._schema_version = self._manifest.get("schema_version", "1.0")
@@ -87,8 +91,9 @@ class QueryEngine:
             self._bitmaps.setdefault(btype, {})[bkey] = deserialize(bytes(bdata))
 
         # Load samples and technologies
+        padding = load_sample_padding(con)
         samples = [
-            Sample(r[0], r[1], r[2], r[3])
+            Sample(r[0], r[1], r[2], r[3], padding.get(r[0], 0))
             for r in con.execute(
                 "SELECT sample_id, sample_name, sex, tech_id FROM samples"
             ).fetchall()
@@ -151,8 +156,61 @@ class QueryEngine:
             if not capture_idx.is_always_covered
         }
 
+        # Per targeted technology: its distinct sample paddings in ascending order and,
+        # for each, the samples with at least that padding. If a position is covered
+        # with some padding it is also covered with any larger one, so the smallest
+        # that covers it selects all its eligible samples at once.
+        by_padding: dict[int, dict[int, BitMap]] = {}
+        for sample in samples:
+            if sample.padding_bp > 0:
+                by_padding.setdefault(sample.tech_id, {}).setdefault(
+                    sample.padding_bp, BitMap()).add(sample.sample_id)
+        self._padding_levels: list[tuple[CaptureIndex, list[int], list[BitMap]]] = []
+        for tech_id, capture_idx in self._targeted_capture.items():
+            groups = by_padding.get(tech_id, {})
+            unpadded = self._tech_bitmaps.get(str(tech_id), BitMap()) - BitMap.union(
+                BitMap(), *groups.values())
+            if unpadded or not groups:
+                groups[0] = unpadded
+            paddings = sorted(groups)
+            at_least = [groups[p] for p in paddings]
+            for i in range(len(at_least) - 2, -1, -1):
+                at_least[i] = at_least[i] | at_least[i + 1]
+            self._padding_levels.append((capture_idx, paddings, at_least))
+
+        # Everything read above must belong together
+        storage.check_readable(self._db)
+        if storage.file_state(self._db) != self._state:
+            raise storage.InterruptedUpdateError(
+                f"{self._db} was updated while it was being opened. Try again."
+            )
+
         # Cache parquet glob patterns per chrom (avoids filesystem scan on every query)
         self._glob_cache: dict[str, str | None] = {}
+
+    def check_unchanged(self) -> None:
+        """Raise InterruptedUpdateError if the samples changed since this was created.
+
+        The samples and their metadata are kept in memory while the calls are read from
+        disk every time, so after an update made by somebody else they do not match.
+        """
+        state = storage.file_state(self._db)
+        if state == self._state:
+            return
+        storage.check_readable(self._db)
+        current = QueryEngine(str(self._db))
+
+        def contents(engine):
+            manifest = {k: v for k, v in engine._manifest.items() if k != "last_compact"}
+            return (manifest, engine._samples, engine._tech_map, engine._bitmaps,
+                    engine._sample_phenotypes)
+
+        if contents(current) != contents(self):
+            raise storage.InterruptedUpdateError(
+                f"{self._db} was updated after it was opened. Open it again, and discard "
+                "any output being written."
+            )
+        self._state = current._state    # only compacted
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -237,6 +295,127 @@ class QueryEngine:
             )
         return result_bm
 
+    def _techs_below(
+        self, evidence: BitMap, threshold: int, among: "BitMap | None" = None,
+    ) -> BitMap:
+        """All samples of the targeted techs with fewer than ``threshold`` samples
+        in ``evidence``, counting only samples of ``among`` when it is given.
+
+        Techs without a BED are never returned.
+        """
+        failing = BitMap()
+        if threshold <= 0:
+            return failing
+        if among is not None:
+            evidence = evidence & among
+        for tech_id in self._targeted_capture:
+            tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
+            if len(evidence & tech_bm) < threshold:
+                failing |= tech_bm
+        return failing
+
+    def _require_quality_data(self, min_quality_evidence: int) -> None:
+        if min_quality_evidence > 0 and not self._has_coverage_data:
+            raise ValueError(
+                "This database was not built with coverage quality data. "
+                "Re-create with --min-dp / --min-gq to use --min-quality-evidence."
+            )
+
+    def _min_covered(self) -> int:
+        """Build-time --min-covered threshold (0 when the database has none)."""
+        return self._coverage_filter.get("min_covered", 0) if self._has_coverage_data else 0
+
+    def _drop_uncovered_techs(
+        self,
+        eligible: BitMap,
+        stored: list[tuple],
+        min_pass: int,
+        min_observed: int,
+        min_quality_evidence: int,
+    ) -> BitMap:
+        """Eligible samples left at a position under ``exclude_no_coverage``.
+
+        A targeted tech that fails any active coverage criterion at the position
+        loses all its samples, carriers and failed calls included, as if its BED
+        did not cover the position. Dropping only its non-carriers would leave
+        carriers with no denominator.
+
+        ``stored`` holds the unpacked bitmaps of every allele stored at the
+        position (empty when there is none), so all its alleles share one
+        verdict. The query-time criteria count carriers among ``eligible``;
+        --min-covered counts them in the whole tech, as it does at build time.
+        The verdict is taken on the tech, not on its non-carriers, so it also
+        applies when every eligible sample of the tech is a carrier or failed.
+        """
+        self._require_quality_data(min_quality_evidence)
+        pass_bm = BitMap()
+        observed_bm = BitMap()
+        quality_pass_bm = BitMap()
+        for het_bm, hom_bm, fail_bm, _filtered_bm, qp_bm in stored:
+            pass_bm |= het_bm | hom_bm
+            observed_bm |= het_bm | hom_bm | fail_bm
+            if qp_bm is not None:
+                quality_pass_bm |= qp_bm
+        failing = (
+            self._techs_below(pass_bm, min_pass, among=eligible)
+            | self._techs_below(observed_bm, min_observed, among=eligible)
+            | self._techs_below(quality_pass_bm, min_quality_evidence, among=eligible)
+            | self._techs_below(quality_pass_bm, self._min_covered())
+        )
+        # At a single-allele position N_NO_COVERAGE follows the stored
+        # filtered_bitmap, so a tech listed there is dropped too.
+        if len(stored) == 1 and stored[0][3]:
+            for tech_id in self._targeted_capture:
+                tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
+                if stored[0][3] & tech_bm:
+                    failing |= tech_bm
+        return eligible - failing
+
+    def _drop_uncovered_techs_by_pos(
+        self,
+        eligible_by_pos: dict[int, BitMap],
+        positions: list[int],
+        unpacked_rows: list[tuple],
+        min_pass: int,
+        min_observed: int,
+        min_quality_evidence: int,
+    ) -> dict[int, BitMap]:
+        """Apply _drop_uncovered_techs to the eligible set of every position.
+
+        ``unpacked_rows`` must hold every allele stored at each position, given
+        by ``positions``; a position with no row has no coverage evidence.
+        """
+        stored: dict[int, list[tuple]] = {}
+        for pos, bitmaps in zip(positions, unpacked_rows):
+            stored.setdefault(pos, []).append(bitmaps)
+        return {
+            pos: self._drop_uncovered_techs(
+                eligible, stored.get(pos, []),
+                min_pass, min_observed, min_quality_evidence,
+            ) if eligible else eligible
+            for pos, eligible in eligible_by_pos.items()
+        }
+
+    def _warn_exclude_no_coverage(self, sf: SampleFilter) -> None:
+        """Warn once per call when exclude_no_coverage is set: it biases AF, or
+        does nothing because no coverage criterion is active."""
+        if not sf.exclude_no_coverage:
+            return
+        if (sf.min_pass > 0 or sf.min_observed > 0 or sf.min_quality_evidence > 0
+                or self._min_covered() > 0):
+            msg = (
+                "exclude_no_coverage usually biases AF upwards: whether a technology is kept at a "
+                "position depends on its carriers there, so the ones dropped are mostly "
+                "those with few or no carriers."
+            )
+        else:
+            msg = (
+                "exclude_no_coverage has no effect: no coverage criterion is active. Set "
+                "min_pass, min_observed or min_quality_evidence, or use a database built "
+                "with --min-covered."
+            )
+        warnings.warn(msg, AfqueryWarning, stacklevel=4)
+
     def _compute_no_coverage_bm(
         self,
         eligible: BitMap,
@@ -257,11 +436,7 @@ class QueryEngine:
         Results are unioned; carriers (het/hom/fail) are never included, nor are
         carriers of any other allele at the position when ``site`` is given.
         """
-        if min_quality_evidence > 0 and not self._has_coverage_data:
-            raise ValueError(
-                "This database was not built with coverage quality data. "
-                "Re-create with --min-dp / --min-gq to use --min-quality-evidence."
-            )
+        self._require_quality_data(min_quality_evidence)
         no_cov = BitMap()
         pass_carriers = het_bm | hom_bm
         all_carriers = het_bm | hom_bm | fail_bm
@@ -286,21 +461,17 @@ class QueryEngine:
                     no_cov |= tech_eligible - (all_carriers & tech_eligible)
 
         # Phase 2: build-time --min-covered. The stored filtered_bitmap counts the
-        # quality-passing carriers of its own allele only, so at a multi-allelic
-        # site the gate is recomputed from the carriers of every allele there.
+        # carriers of its own allele only and is not updated when samples are
+        # removed, so the gate is recomputed from the quality-passing carriers.
         if filtered_bm is not None:
-            min_covered = self._coverage_filter.get("min_covered", 0)
             if site is None or site.quality_pass_bm is None:
                 no_cov |= (filtered_bm & eligible) - all_carriers
-            elif min_covered > 0:
-                for tech_id in self._targeted_capture:
-                    tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
-                    if len(site.quality_pass_bm & tech_bm) < min_covered:
-                        no_cov |= (tech_bm & eligible) - all_carriers
+            if quality_pass_bm is not None:
+                failing = self._techs_below(quality_pass_bm, self._min_covered())
+                no_cov |= (failing & eligible) - all_carriers
 
         # Phase 2: quality_pass gate (--min-quality-evidence K)
         if quality_pass_bm is not None and min_quality_evidence > 0:
-            already_filtered = filtered_bm if filtered_bm is not None else BitMap()
             for tech_id in self._targeted_capture:
                 tech_bm = self._tech_bitmaps.get(str(tech_id), BitMap())
                 tech_eligible = eligible & tech_bm
@@ -308,9 +479,7 @@ class QueryEngine:
                     continue
                 quality_count = len(quality_pass_bm & tech_eligible)
                 if quality_count < min_quality_evidence:
-                    # additionally filter non-carrier, not-already-filtered samples
-                    extra = tech_eligible - (all_carriers & tech_eligible) - already_filtered
-                    no_cov |= extra
+                    no_cov |= tech_eligible - all_carriers
 
         return no_cov
 
@@ -495,9 +664,14 @@ class QueryEngine:
         coordinates, and split_ploidy gives no allele to anyone there.
         """
         covered = BitMap(self._covered_all_bm)  # start with WGS samples (always covered)
-        for tech_id, capture_idx in self._targeted_capture.items():
-            if capture_idx.covers(chrom, pos):
-                covered |= self._tech_bitmaps.get(str(tech_id), BitMap())
+        for capture_idx, paddings, at_least in self._padding_levels:
+            if len(paddings) == 1:
+                level = 0 if capture_idx.covers(chrom, pos, paddings[0]) else 1
+            else:
+                level = bisect_left(
+                    paddings, True, key=lambda p: capture_idx.covers(chrom, pos, p))
+            if level < len(paddings):
+                covered |= at_least[level]
         eligible = sample_bitmap & covered
 
         # A sample with no allele at this position is not eligible at it. The
@@ -559,6 +733,7 @@ class QueryEngine:
             return []
 
         sample_bm = self._build_sample_bitmap(params.filter)
+        self._warn_exclude_no_coverage(params.filter)
         eligible = self._compute_eligible(chrom, pos, sample_bm)
 
         if not eligible:
@@ -569,7 +744,7 @@ class QueryEngine:
             return []
 
         cols = ", ".join(self._bitmap_cols(with_pos=False))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols} FROM read_parquet(?) WHERE pos = ?",
             [str(parquet_path), pos],
@@ -581,6 +756,13 @@ class QueryEngine:
 
         sf = params.filter
         unpacked = [(row[0], row[1], self._unpack_bitmaps(row[2:])) for row in rows]
+        if sf.exclude_no_coverage:
+            eligible = self._drop_uncovered_techs(
+                eligible, [bitmaps for _ref, _alt, bitmaps in unpacked],
+                sf.min_pass, sf.min_observed, sf.min_quality_evidence,
+            )
+            if not eligible:
+                return []
         site = (self._site_evidence([bitmaps for _ref, _alt, bitmaps in unpacked])
                 if len(unpacked) > 1 else None)
         results = []
@@ -591,9 +773,9 @@ class QueryEngine:
             )
             results.append(self._make_result(chrom, pos, ref, alt, eligible, stats))
         if params.ref is not None:
-            results = [r for r in results if r.variant.ref == params.ref]
+            results = [r for r in results if r.variant.ref == normalize_allele(params.ref)]
         if params.alt is not None:
-            results = [r for r in results if r.variant.alt == params.alt]
+            results = [r for r in results if r.variant.alt == normalize_allele(params.alt)]
         return results
 
     def query_batch(
@@ -613,14 +795,18 @@ class QueryEngine:
             )
             return []
 
-        unique_variants = list(dict.fromkeys(variants))
+        unique_variants = list(dict.fromkeys(
+            (pos, normalize_allele(ref), normalize_allele(alt)) for pos, ref, alt in variants
+        ))
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         return self._query_batch_inner(
             chrom, unique_variants, sample_bm,
             min_pass=sf.min_pass,
             min_observed=sf.min_observed,
             min_quality_evidence=sf.min_quality_evidence,
             fail_as_ref=sf.fail_as_ref,
+            exclude_no_coverage=sf.exclude_no_coverage,
         )
 
     def query_region_multi(
@@ -644,6 +830,7 @@ class QueryEngine:
         if not regions:
             return []
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         seen: set[tuple[str, int, str, str]] = set()
         results: list[QueryResult] = []
         for chrom, start, end in regions:
@@ -660,6 +847,7 @@ class QueryEngine:
                 min_observed=sf.min_observed,
                 min_quality_evidence=sf.min_quality_evidence,
                 fail_as_ref=sf.fail_as_ref,
+                exclude_no_coverage=sf.exclude_no_coverage,
             ):
                 key = (r.variant.chrom, r.variant.pos, r.variant.ref, r.variant.alt)
                 if key not in seen:
@@ -694,9 +882,11 @@ class QueryEngine:
             return []
         from collections import defaultdict
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         by_chrom: dict[str, list[tuple[int, tuple[int, str, str]]]] = defaultdict(list)
         for idx, (chrom, pos, ref, alt) in enumerate(variants):
-            by_chrom[normalize_chrom(chrom)].append((idx, (pos, ref, alt)))
+            by_chrom[normalize_chrom(chrom)].append(
+                (idx, (pos, normalize_allele(ref), normalize_allele(alt))))
         tagged: list[tuple[int, QueryResult]] = []
         for chrom, idx_variants in by_chrom.items():
             if chrom not in self._all_known_chroms:
@@ -714,13 +904,21 @@ class QueryEngine:
                 min_observed=sf.min_observed,
                 min_quality_evidence=sf.min_quality_evidence,
                 fail_as_ref=sf.fail_as_ref,
+                exclude_no_coverage=sf.exclude_no_coverage,
             )
-            result_map = {(r.variant.pos, r.variant.ref, r.variant.alt): r for r in results}
+            # An empty ALT, or REF and ALT, asks for every variant that matches the rest
+            result_map: dict[tuple[int, str, str], list[QueryResult]] = defaultdict(list)
+            for r in results:
+                pos, ref, alt = r.variant.pos, r.variant.ref, r.variant.alt
+                for key in {(pos, ref, alt), (pos, ref, ""), (pos, "", "")}:
+                    result_map[key].append(r)
             seen_on_chrom: set[tuple[int, str, str]] = set()
-            for i, (pos, ref, alt) in zip(idxs, per_chrom):
-                if (pos, ref, alt) in result_map and (pos, ref, alt) not in seen_on_chrom:
-                    seen_on_chrom.add((pos, ref, alt))
-                    tagged.append((i, result_map[(pos, ref, alt)]))
+            for i, key in zip(idxs, per_chrom):
+                for r in result_map.get(key, ()):
+                    found = (r.variant.pos, r.variant.ref, r.variant.alt)
+                    if found not in seen_on_chrom:
+                        seen_on_chrom.add(found)
+                        tagged.append((i, r))
         tagged.sort(key=lambda x: x[0])
         return [r for _, r in tagged]
 
@@ -734,6 +932,7 @@ class QueryEngine:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Run a region query with a pre-built sample bitmap.
 
@@ -746,7 +945,7 @@ class QueryEngine:
         escaped_glob = parquet_glob.replace("'", "''")
 
         cols = ", ".join(self._bitmap_cols(with_pos=True))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(storage.SCAN_THREADS, temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
             f" FROM read_parquet('{escaped_glob}') WHERE pos BETWEEN ? AND ?",
@@ -765,11 +964,19 @@ class QueryEngine:
 
         rows = [row for row in rows if pos_data[row[0]]]
         unpacked = [self._unpack_bitmaps(row[3:]) for row in rows]
-        sites = self._site_evidence_by_pos([row[0] for row in rows], unpacked)
+        positions = [row[0] for row in rows]
+        sites = self._site_evidence_by_pos(positions, unpacked)
+        if exclude_no_coverage:
+            pos_data = self._drop_uncovered_techs_by_pos(
+                pos_data, positions, unpacked,
+                min_pass, min_observed, min_quality_evidence,
+            )
         results = []
         for row, bitmaps in zip(rows, unpacked):
             pos, ref, alt = row[0], row[1], row[2]
             eligible = pos_data[pos]
+            if not eligible:
+                continue
             stats = self._variant_stats(
                 chrom, pos, eligible, bitmaps, sites[pos],
                 min_pass, min_observed, min_quality_evidence, fail_as_ref,
@@ -787,6 +994,7 @@ class QueryEngine:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> list[QueryResult]:
         """Run a batch query with a pre-built sample bitmap.
 
@@ -816,7 +1024,7 @@ class QueryEngine:
         cols = ", ".join(col_list)
         cols_aliased = ", ".join(f"v.{c}" for c in col_list)
 
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(storage.SCAN_THREADS, temp_directory="/tmp")
         if len(valid_positions) < BATCH_IN_THRESHOLD:
             placeholders = ", ".join("?" * len(valid_positions))
             rows = con.execute(
@@ -836,13 +1044,21 @@ class QueryEngine:
         # Pooled before the request filter: an allele nobody asked for still
         # has carriers who must not be counted as hom-ref for the others.
         unpacked = [self._unpack_bitmaps(row[3:]) for row in rows]
-        sites = self._site_evidence_by_pos([row[0] for row in rows], unpacked)
+        positions = [row[0] for row in rows]
+        sites = self._site_evidence_by_pos(positions, unpacked)
+        if exclude_no_coverage:
+            pos_data = self._drop_uncovered_techs_by_pos(
+                pos_data, positions, unpacked,
+                min_pass, min_observed, min_quality_evidence,
+            )
         results = []
         for row, bitmaps in zip(rows, unpacked):
             pos, ref, alt = row[0], row[1], row[2]
-            if (pos, ref, alt) not in requested_variants:
+            if requested_variants.isdisjoint(((pos, ref, alt), (pos, ref, ""), (pos, "", ""))):
                 continue
             eligible = pos_data[pos]
+            if not eligible:
+                continue
             stats = self._variant_stats(
                 chrom, pos, eligible, bitmaps, sites[pos],
                 min_pass, min_observed, min_quality_evidence, fail_as_ref,
@@ -870,12 +1086,14 @@ class QueryEngine:
             return []
 
         sample_bm = self._build_sample_bitmap(sf)
+        self._warn_exclude_no_coverage(sf)
         return self._query_region_inner(
             chrom, start, end, sample_bm,
             min_pass=sf.min_pass,
             min_observed=sf.min_observed,
             min_quality_evidence=sf.min_quality_evidence,
             fail_as_ref=sf.fail_as_ref,
+            exclude_no_coverage=sf.exclude_no_coverage,
         )
 
     def variant_info(self, params: QueryParams) -> list[SampleCarrier]:
@@ -886,6 +1104,10 @@ class QueryEngine:
         status. The genotype labels are the classes counted by query():
         ``het``, ``hom`` and ``hemi`` for N_HET, N_HOM_ALT and N_HEMI, ``alt``
         for N_FAIL and ``no_coverage`` for N_NO_COVERAGE.
+
+        ``exclude_no_coverage`` is ignored here: the carriers of a technology
+        that query() would drop are still listed with their genotype, next to
+        its non-carriers labelled ``no_coverage``.
 
         Args:
             params: Query parameters (chrom, pos, optional ref/alt, sample filter).
@@ -915,7 +1137,7 @@ class QueryEngine:
             return []
 
         cols = ", ".join(self._bitmap_cols(with_pos=True))
-        con = duckdb.connect(config={"temp_directory": "/tmp"})
+        con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
             " FROM read_parquet(?) WHERE pos = ?",
@@ -929,9 +1151,9 @@ class QueryEngine:
         site = (self._site_evidence([self._unpack_bitmaps(r[3:]) for r in rows])
                 if len(rows) > 1 else None)
         if params.ref is not None:
-            rows = [r for r in rows if r[1] == params.ref]
+            rows = [r for r in rows if r[1] == normalize_allele(params.ref)]
         if params.alt is not None:
-            rows = [r for r in rows if r[2] == params.alt]
+            rows = [r for r in rows if r[2] == normalize_allele(params.alt)]
         if not rows:
             return []
 

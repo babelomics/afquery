@@ -58,6 +58,21 @@ afquery update-db \
   --bed-dir ./beds/
 ```
 
+### Padding of new samples
+
+The new manifest may have a [`padding_bp`](manifest-format.md#padding-capture-regions) column:
+
+- New samples can use any margin, whether or not the stored samples are padded.
+- Stored samples keep their margin. It cannot be changed: `--update-sample` only edits `sex` and `phenotype_codes`.
+- A technology already in the database keeps its stored capture regions. If the BED in `--bed-dir` has other regions, `update-db` ignores it and warns:
+
+```
+AfqueryWarning: beds2/wes_v1.bed differs from the capture regions stored for technology 'wes_v1'. The BED is ignored and the stored regions also apply to the new samples. If they were captured with other regions, add them under a new tech_name.
+```
+
+!!! warning "Do not update a padded database with an older release"
+    afquery 0.8.0 and earlier cannot query a database with padded samples. They fail with `Can't get attribute 'SamplePaddedCaptureIndex'`. Some of their `update-db` operations still succeed and do not know about the margins. Use 0.9.0 or later for every operation.
+
 ### Coverage-evidence handling
 
 If the database was created with `--min-dp` / `--min-gq` / `--min-qual` /
@@ -156,6 +171,30 @@ Operations execute in this order: remove → add → compact.
 
 ---
 
+## Interrupted Updates
+
+Each operation is applied completely or not at all, even if the process is killed or the disk fills up. `--add-samples` and `--remove-samples` write the new files to `.update_staging` inside the database, and put them in place at the end.
+
+| Interrupted | Database | What to do |
+|-------------|----------|------------|
+| While preparing the files | Unchanged. Queries keep working. | Run the same command again. |
+| While putting the files in place | Queries, `info` and `check` fail with a message that asks for `--recover`. | Complete the update: `afquery update-db --db ./db/ --recover` |
+| During `--compact` | Gives the same answers. | Run `--compact` again. |
+
+After `--recover` the update is done, so do not repeat it. Any other `update-db` operation also completes it first.
+
+Some consequences:
+
+- The database directory needs free space for a second copy of the Parquet files that change. In the worst case (`--remove-samples`, or adding BED-based samples to a database built with `--min-covered`) that is all of `variants/`.
+- Only one update can run at a time. A second one fails with `Another update is running`.
+- Each operation of a combined command, and each manifest, is a separate update. If the second one fails, the first stays applied.
+- A `Database` object that was open during an update made by another process raises `InterruptedUpdateError` in the next query. Open the database again. A `query`, `dump` or `annotate` that was running fails in the same way: discard its output and repeat it. `--compact` does not cause this.
+
+!!! warning "Updates interrupted with 0.8.0 or earlier"
+    Those releases could leave calls of samples that were never registered, and the next samples added inherited them. `--add-samples` now looks for such calls in the whole database first, and refuses to continue until `afquery update-db --db ./db/ --compact` removes them. If samples were already added afterwards with an older release, create the database again.
+
+---
+
 ## Database Version
 
 By default, the version label auto-increments (e.g., `1.0` → `2.0`). Set a custom version:
@@ -207,6 +246,9 @@ afquery update-db --db ./db/ \
   --set-sex female \
   --set-phenotype "E11.9,I10"
 ```
+
+!!! note
+    `--set-sex` does not read the VCF again. A heterozygous call on chrX outside the PARs, or on chrY, becomes a hemizygous carrier when the sample changes to male, while `create-db` would record it as a failed call. If there are many, remove the sample and add it again with the right sex.
 
 ### Batch update from TSV
 

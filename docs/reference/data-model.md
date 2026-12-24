@@ -66,6 +66,7 @@ SQLite database containing all mutable metadata. Tables:
 | `sex` | TEXT | `male` or `female` |
 | `tech_id` | INTEGER | Foreign key → `technologies.tech_id` |
 | `active` | INTEGER | 1 = active, 0 = removed |
+| `padding_bp` | INTEGER | Margin added to each side of the capture regions for this sample. The column exists only once the database has a padded sample |
 
 ### `technologies`
 
@@ -158,6 +159,8 @@ sample_ids = list(bm)
 One pickle file per WES technology in `capture/<tech>.pkl`. Contains a `pyranges` interval tree (or dict of interval trees keyed by chromosome) for fast coverage lookup.
 
 A position is covered by a WES technology if it falls within any interval in that technology's BED file (0-based, half-open).
+
+The index stores the BED regions without margins. Each sample's [`padding_bp`](../guides/manifest-format.md#padding-capture-regions) is applied at query time. The index of a technology with padded samples is saved in a form that releases before 0.9.0 cannot load.
 
 ---
 

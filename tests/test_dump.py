@@ -7,9 +7,13 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from afquery import storage
 from afquery.cli import cli
+from afquery.constants import ALL_CHROMS
 from afquery.database import Database
-from afquery.dump import _build_groups, _dump_bucket_worker, _discover_flat_buckets
+from afquery.dump import (
+    _build_groups, _discover_flat_buckets, _dump_bucket_worker, dump_columns, dump_database,
+)
 from afquery.models import SampleFilter
 from afquery.query import QueryEngine
 
@@ -797,3 +801,39 @@ def test_column_collision_is_rejected(tmp_path):
     result = CliRunner().invoke(cli, ["dump", "--db", str(db._engine._db), "--by-tech"])
     assert result.exit_code == 2
     assert "duplicate dump columns" in result.output
+
+
+@pytest.mark.parametrize("n_workers", [1, 3])
+def test_csv_is_the_worker_rows_in_genomic_order(test_db, n_workers):
+    """The file holds each bucket's rows, in order, with None as an empty cell."""
+    engine = QueryEngine(test_db)
+    base = SampleFilter()
+    groups = _build_groups(engine, base, True, True, [], False)
+    out = io.StringIO()
+    summary = dump_database(
+        engine, out, base, groups, None, None, None, n_workers, include_ac_zero=True,
+    )
+
+    fields = dump_columns([label for label, _ in groups])
+    expected = []
+    variants = Path(test_db) / "variants"
+    units = []
+    for chrom in ALL_CHROMS:
+        if storage.variant_parquet_glob(variants, chrom) is None:
+            continue
+        if storage.chrom_layout(variants, chrom) == storage.PARTITIONED:
+            units += [(chrom, b) for b in storage.existing_bucket_ids(variants, chrom)]
+        else:
+            flat = storage.flat_path(variants, chrom)
+            units += [(chrom, b) for b in _discover_flat_buckets(flat, None, None)]
+    for chrom, bucket in units:
+        for row in _dump_bucket_worker(
+            str(test_db), chrom, bucket, base, groups, None, None, True,
+        ):
+            expected.append(["" if row[f] is None else str(row[f]) for f in fields])
+
+    written = list(csv.reader(io.StringIO(out.getvalue())))
+    assert len(units) > 1
+    assert any("" in row for row in expected)
+    assert written == [fields] + expected
+    assert summary["n_rows"] == len(expected)

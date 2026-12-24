@@ -17,6 +17,7 @@ class SampleFilter:
     min_observed: int = 0  # WES tech needs ≥K any-VCF entries (het|hom|hemi|fail) at position
     min_quality_evidence: int = 0  # WES tech needs ≥K quality_pass carriers (Phase 2 DB only)
     fail_as_ref: bool = False  # count samples with a failed call as hom-ref in AN
+    exclude_no_coverage: bool = False  # drop WES techs failing a coverage criterion, carriers included
 
     @staticmethod
     def parse(
@@ -27,6 +28,7 @@ class SampleFilter:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> "SampleFilter":
         """Parsea tokens con prefijo ^ (exclusión) estilo bcftools."""
         return SampleFilter(
@@ -39,6 +41,7 @@ class SampleFilter:
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
 
 
@@ -48,6 +51,7 @@ class Sample:
     sample_name: str
     sex: str            # 'male' | 'female'
     tech_id: int
+    padding_bp: int = 0  # bases added to each side of the capture regions for this sample
 
 
 @dataclass
@@ -88,6 +92,11 @@ class QueryResult:
     N_FAIL: int = 0
     N_NO_COVERAGE: int = 0
     AC_REF: int = 0         # reference alleles at the position (AN minus the AC of every allele there)
+    # Filled only when the query asks for them (ci=True), and None if AN == 0.
+    # They assume independent alleles.
+    AF_CI_LOW: float | None = None   # 95% Clopper-Pearson interval of AF
+    AF_CI_HIGH: float | None = None
+    FAF95: float | None = None       # filtering AF of the queried samples as one group; 0 if AC <= 1
 
 
 @dataclass

@@ -1,26 +1,66 @@
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
 
+from .intervals import frequency_bounds
 from .models import QueryParams, QueryResult, SampleCarrier, SampleFilter
 from .query import QueryEngine
 
 
+def _with_bounds(results: list[QueryResult], ci: bool) -> list[QueryResult]:
+    """Fill AF_CI_LOW, AF_CI_HIGH and FAF95 from the final AC and AN if ``ci``."""
+    if ci:
+        for r in results:
+            r.AF_CI_LOW, r.AF_CI_HIGH, r.FAF95 = frequency_bounds(r.AC, r.AN)
+    return results
+
+
 class Database:
+    """A database of allele frequencies.
+
+    The query methods and :meth:`annotate_vcf` take ``ci=True`` to add, for each
+    allele, the exact (Clopper-Pearson) 95 % confidence interval of AF
+    (``AF_CI_LOW``, ``AF_CI_HIGH``) and the filtering allele frequency at 95 %
+    confidence (``FAF95``). They are computed from the AC and AN reported, after
+    every filter and option, and are ``None`` where AN is 0.
+
+    They assume that the AN alleles are independent, which relatives, population
+    structure and inbreeding break. FAF95 is 0 when AC <= 1. It is computed over
+    the queried samples as one group, so it is not equivalent to the grpmax FAF
+    of gnomAD, which is computed per population.
+
+    An object describes the database as it was when opened. If another process then
+    changes the samples, the methods raise ``InterruptedUpdateError`` and the database
+    has to be opened again. Compacting it does not matter.
+    """
+
     def __init__(self, db_path: str):
         self._path = Path(db_path)
         self._engine = QueryEngine(db_path)
-        self._manifest = json.loads((self._path / "manifest.json").read_text())
+        self._manifest = self._engine._manifest
 
     def _reload(self) -> None:
         """Reinitialize engine and manifest after a mutating operation."""
         self._engine = QueryEngine(str(self._path))
-        self._manifest = json.loads((self._path / "manifest.json").read_text())
+        self._manifest = self._engine._manifest
+
+    @contextlib.contextmanager
+    def _reading(self):
+        """Refuse to answer if the database changes before or while it is read."""
+        self._engine.check_unchanged()
+        try:
+            yield
+        except Exception:
+            self._engine.check_unchanged()    # explains the failure better, if it raises
+            raise
+        self._engine.check_unchanged()
 
     def _make_filter(
         self, phenotype, sex, tech=None,
         min_pass: int = 0, min_observed: int = 0, min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> SampleFilter:
         return SampleFilter.parse(
             phenotype_tokens=phenotype or [],
@@ -30,6 +70,7 @@ class Database:
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
 
     def query(
@@ -45,12 +86,16 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         params = QueryParams(chrom=chrom, pos=pos, filter=sf, ref=ref, alt=alt)
-        return self._engine.query(params)
+        with self._reading():
+            return _with_bounds(self._engine.query(params), ci)
 
     def query_batch(
         self,
@@ -63,11 +108,15 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
-        return self._engine.query_batch(chrom, variants, sf)
+        with self._reading():
+            return _with_bounds(self._engine.query_batch(chrom, variants, sf), ci)
 
     def query_batch_multi(
         self,
@@ -79,6 +128,8 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple chromosomes, preserving input order.
 
@@ -87,9 +138,12 @@ class Database:
 
         Args:
             variants: List of ``(chrom, pos, ref, alt)`` tuples.
+                An empty ``alt``, or ``ref`` and ``alt``, matches every variant there.
             phenotype: Phenotype filter tokens. Use ``"^CODE"`` prefix to exclude.
             sex: ``"both"`` (default), ``"male"``, or ``"female"``.
             tech: Technology filter tokens. Use ``"^TECH"`` prefix to exclude.
+            ci: Fill ``AF_CI_LOW``, ``AF_CI_HIGH`` and ``FAF95`` in the results
+                (see :class:`Database`).
 
         Returns:
             List of :class:`~afquery.models.QueryResult` objects in input order
@@ -97,8 +151,10 @@ class Database:
         """
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
-        return self._engine.query_batch_multi(variants, sf)
+        with self._reading():
+            return _with_bounds(self._engine.query_batch_multi(variants, sf), ci)
 
     def query_region(
         self,
@@ -112,11 +168,15 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
-        return self._engine.query_region(chrom, start, end, sf)
+        with self._reading():
+            return _with_bounds(self._engine.query_region(chrom, start, end, sf), ci)
 
     def variant_info(
         self,
@@ -154,7 +214,8 @@ class Database:
         """
         sf = self._make_filter(phenotype, sex, tech, min_pass, min_observed, min_quality_evidence)
         params = QueryParams(chrom=chrom, pos=pos, filter=sf, ref=ref, alt=alt)
-        return self._engine.variant_info(params)
+        with self._reading():
+            return self._engine.variant_info(params)
 
     def query_region_multi(
         self,
@@ -166,6 +227,8 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> list[QueryResult]:
         """Query variants across multiple genomic regions (may span chromosomes).
 
@@ -174,6 +237,8 @@ class Database:
             phenotype: Phenotype filter tokens. Use ``"^CODE"`` prefix to exclude.
             sex: ``"both"`` (default), ``"male"``, or ``"female"``.
             tech: Technology filter tokens. Use ``"^TECH"`` prefix to exclude.
+            ci: Fill ``AF_CI_LOW``, ``AF_CI_HIGH`` and ``FAF95`` in the results
+                (see :class:`Database`).
 
         Returns:
             List of :class:`~afquery.models.QueryResult` objects sorted in
@@ -182,8 +247,10 @@ class Database:
         """
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
-        return self._engine.query_region_multi(regions, sf)
+        with self._reading():
+            return _with_bounds(self._engine.query_region_multi(regions, sf), ci)
 
     def dump(
         self,
@@ -204,19 +271,22 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
     ) -> dict:
         from .dump import dump_database, _build_groups
         base_sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         groups = _build_groups(
             self._engine, base_sf, by_sex, by_tech,
             by_phenotype or [], all_groups,
         )
-        return dump_database(
-            self._engine, output, base_sf, groups,
-            chrom, start, end, n_workers, include_ac_zero,
-        )
+        with self._reading():
+            return dump_database(
+                self._engine, output, base_sf, groups,
+                chrom, start, end, n_workers, include_ac_zero,
+            )
 
     def annotate_vcf(
         self,
@@ -230,12 +300,16 @@ class Database:
         min_observed: int = 0,
         min_quality_evidence: int = 0,
         fail_as_ref: bool = False,
+        exclude_no_coverage: bool = False,
+        ci: bool = False,
     ) -> dict:
         sf = self._make_filter(
             phenotype, sex, tech, min_pass, min_observed, min_quality_evidence, fail_as_ref,
+            exclude_no_coverage,
         )
         from .annotate import annotate_vcf as _annotate
-        return _annotate(self._engine, input_vcf, output_vcf, sf, n_workers=n_workers)
+        with self._reading():
+            return _annotate(self._engine, input_vcf, output_vcf, sf, n_workers=n_workers, ci=ci)
 
     def add_samples(
         self,
@@ -293,6 +367,7 @@ class Database:
         return check_database(str(self._path))
 
     def info(self) -> dict:
+        self._engine.check_unchanged()
         con = sqlite3.connect(str(self._path / "metadata.sqlite"))
         try:
             total = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
@@ -401,23 +476,16 @@ class Database:
 
     def set_db_version(self, version: str) -> None:
         """Set the db_version label in manifest.json atomically."""
-        import os
         from datetime import datetime, timezone
+        from .preprocess.transaction import exclusive_access, replacing
         manifest_path = self._path / "manifest.json"
-        try:
+        with exclusive_access(self._path) as con:
             manifest = json.loads(manifest_path.read_text())
-        except (FileNotFoundError, json.JSONDecodeError):
-            manifest = {}
-        old_version = manifest.get("db_version", "unknown")
-        manifest["db_version"] = version
-        tmp_path = str(manifest_path) + ".tmp"
-        with open(tmp_path, "w") as f:
-            json.dump(manifest, f, indent=2)
-        os.replace(tmp_path, str(manifest_path))
-        self._reload()
-        # Log to changelog
-        con = sqlite3.connect(str(self._path / "metadata.sqlite"))
-        try:
+            old_version = manifest.get("db_version", "unknown")
+            manifest["db_version"] = version
+            with replacing(manifest_path) as tmp_path, open(tmp_path, "w") as f:
+                json.dump(manifest, f, indent=2)
+            # Log to changelog
             con.execute(
                 "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
                 (
@@ -428,8 +496,7 @@ class Database:
                 ),
             )
             con.commit()
-        finally:
-            con.close()
+        self._reload()
 
     def get_all_phenotypes(self) -> list[str]:
         """Return all available phenotype codes in the database."""

@@ -8,6 +8,12 @@ Number of copies of the alternate allele observed across eligible samples. A het
 
 Number of reference alleles at a position among the alleles counted in [AN](#an-allele-number), that is, AN minus the AC of every alternate allele stored at the position, whatever its REF. It is the same for every allele of the position, so `AN = AC_REF + ΣAC`, and the reference frequency is `AC_REF / AN` — not `1 − AF` at a multi-allelic site. Samples counted in AN without a called genotype ([N_NO_COVERAGE](#n_no_coverage), and failed calls under `--fail-as-ref`) count as reference. See [Understanding Output](../getting-started/understanding-output.md#multi-allelic-sites).
 
+## AF_CI_LOW, AF_CI_HIGH
+
+Bounds of the 95 % Clopper-Pearson interval of AF, reported with `--ci`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci).
+
+---
+
 ## AF (Allele Frequency)
 
 Ratio of AC to AN (`AC / AN`). Represents the proportion of alleles that are the alternate allele among eligible samples. Returns `None` when AN=0. See [Key Concepts](../getting-started/concepts.md#allele-frequency-ac-an-af).
@@ -36,13 +42,19 @@ An interval tree (stored as a `.pkl` file) built from a BED file that defines th
 
 A sample that passes all query filters (sex, phenotype, technology), has coverage at the queried position and carries at least one copy of that locus — females are not eligible on chrY, and nobody is in the chrY [PARs](#par-pseudoautosomal-region). Only eligible samples contribute to AC and AN, and only if their call there did not fail. See [Sample Filtering](../guides/sample-filtering.md).
 
+## FAF95 (Filtering Allele Frequency)
+
+A one-sided lower bound of AF: with 95 % confidence the true frequency is at least this value. If it is above a benign threshold, sampling error does not explain why the variant looks common. `0` if AC ≤ 1. Computed over the queried samples, not per population as the gnomAD grpmax FAF.
+
+---
+
 ## Hemizygous
 
 Having a single copy of a locus that is normally present in two. In AFQuery this is a male on chrX outside the [PARs](#par-pseudoautosomal-region) or on chrY: a male carrying the alternate allele there is counted in [N_HEMI](#n_hemi) and contributes 1 to AC and AN. chrM is haploid but not hemizygous — it is a multi-copy genome — so its carriers are counted in `N_HOM_ALT`. See [Ploidy & Sex Chromosomes](../advanced/ploidy-and-sex-chroms.md#genotype-counting).
 
 ## N_FAIL
 
-The count of eligible samples with a failed call for any allele at a position: a call with FILTER≠PASS, or a genotype inconsistent with the sample's ploidy (such as `0/1` on chrX non-PAR in a male). Their genotype there is unknown, so they are left out of AC and AN for every allele at the position. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md).
+The count of eligible samples with a failed call for any allele at a position: a call with FILTER≠PASS, a genotype inconsistent with the sample's ploidy (such as `0/1` on chrX non-PAR in a male), or a variant repeated with different genotypes. Their genotype there is unknown, so they are left out of AC and AN for every allele at the position. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md).
 
 ## N_HEMI
 
@@ -59,6 +71,12 @@ A TSV file that maps each sample to its VCF path, sex, sequencing technology, an
 ## Metadata Code
 
 Legacy term. See [Phenotype Code](#phenotype-code).
+
+## padding_bp
+
+Per-sample margin in bp added to each side of the capture regions. See [Padding Capture Regions](../guides/manifest-format.md#padding-capture-regions).
+
+---
 
 ## Parquet
 

@@ -7,6 +7,7 @@ import click
 from afquery import __version__
 
 from .database import Database
+from .storage import InterruptedUpdateError, UpdateError
 
 
 def _expand_tokens(values: tuple[str, ...]) -> list[str]:
@@ -66,8 +67,21 @@ def _parse_variants_file(path: str) -> list[tuple[str, int, str, str]]:
     return variants
 
 
-def _print_results(results, fmt: str) -> None:
-    """Print query results in the requested format."""
+_CI_FIELDS = ("AF_CI_LOW", "AF_CI_HIGH", "FAF95")
+
+
+def _format_bounds(result, digits: int) -> list[str]:
+    values = (getattr(result, name) for name in _CI_FIELDS)
+    return ["NA" if v is None else f"{v:.{digits}g}" for v in values]
+
+
+def _print_results(results, fmt: str, ci: bool = False) -> None:
+    """Print query results in the requested format.
+
+    With ``ci`` the frequency bounds go last. They are written with significant
+    digits rather than decimals, so that small values can be compared with
+    thresholds such as 1e-5.
+    """
     if fmt == "json":
         out = []
         for r in results:
@@ -80,6 +94,8 @@ def _print_results(results, fmt: str) -> None:
                 "N_HOM_REF": r.N_HOM_REF,
                 "N_FAIL": r.N_FAIL, "N_NO_COVERAGE": r.N_NO_COVERAGE,
             }
+            if ci:
+                entry.update({name: getattr(r, name) for name in _CI_FIELDS})
             out.append(entry)
         click.echo(json.dumps(out, indent=2))
     elif fmt == "tsv":
@@ -87,6 +103,8 @@ def _print_results(results, fmt: str) -> None:
             "chrom\tpos\tref\talt\tAC\tAN\tAF\tAC_REF\tn_eligible\t"
             "N_HET\tN_HOM_ALT\tN_HEMI\tN_HOM_REF\tN_FAIL\tN_NO_COVERAGE"
         )
+        if ci:
+            header = "\t".join([header, *_CI_FIELDS])
         click.echo(header)
         for r in results:
             af = f"{r.AF:.6f}" if r.AF is not None else "NA"
@@ -96,6 +114,8 @@ def _print_results(results, fmt: str) -> None:
                 f"{r.N_HET}\t{r.N_HOM_ALT}\t{r.N_HEMI}\t{r.N_HOM_REF}\t{r.N_FAIL}\t"
                 f"{r.N_NO_COVERAGE}"
             )
+            if ci:
+                line = "\t".join([line, *_format_bounds(r, 10)])
             click.echo(line)
     else:  # text
         if not results:
@@ -103,12 +123,17 @@ def _print_results(results, fmt: str) -> None:
             return
         for r in results:
             af = f"{r.AF:.4f}" if r.AF is not None else "NA"
-            click.echo(
+            line = (
                 f"{r.variant.chrom}:{r.variant.pos} {r.variant.ref}>{r.variant.alt}  "
                 f"AC={r.AC}  AN={r.AN}  AF={af}  AC_REF={r.AC_REF}  n_eligible={r.n_samples_eligible}  "
                 f"N_HET={r.N_HET}  N_HOM_ALT={r.N_HOM_ALT}  N_HEMI={r.N_HEMI}  "
                 f"N_HOM_REF={r.N_HOM_REF}  N_FAIL={r.N_FAIL}  N_NO_COVERAGE={r.N_NO_COVERAGE}"
             )
+            if ci:
+                line += "".join(
+                    f"  {name}={v}" for name, v in zip(_CI_FIELDS, _format_bounds(r, 6))
+                )
+            click.echo(line)
 
 
 def _print_carriers(carriers, variant_key, fmt: str) -> None:
@@ -173,6 +198,21 @@ def _print_carriers(carriers, variant_key, fmt: str) -> None:
             click.echo(fmt_row.format(*row))
 
 
+_EXCLUDE_NO_COVERAGE_HELP = (
+    "Where a WES tech fails an active coverage criterion (--min-pass, --min-observed, "
+    "--min-quality-evidence, or the --min-covered of the database), drop all its samples, "
+    "carriers included, as if its BED did not cover the position: AC, AN and n_eligible go "
+    "down and N_NO_COVERAGE is 0. This usually biases AF upwards. (default: false)"
+)
+
+_CI_HELP = (
+    "Add the 95% Clopper-Pearson confidence interval of AF (AF_CI_LOW, AF_CI_HIGH) and the "
+    "filtering allele frequency at 95% confidence (FAF95), from the reported AC and AN. "
+    "They assume independent alleles, so relatives or population structure make them too "
+    "narrow. FAF95 is 0 if AC <= 1, and is not equivalent to the gnomAD grpmax FAF, which is "
+    "computed per population. (default: false)"
+)
+
 _CLI_HELP = f"""\
 AFQuery v{__version__} — bitmap-indexed allele frequency engine for local genomic cohorts.
 
@@ -181,7 +221,18 @@ technology) without rescanning VCFs.
 """
 
 
-@click.group(help=_CLI_HELP)
+class _Cli(click.Group):
+    """Report an unfinished or failed update as an error message instead of a traceback."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except (InterruptedUpdateError, UpdateError) as e:
+            click.echo(f"Error: {e}", err=True)
+            raise SystemExit(1)
+
+
+@click.group(help=_CLI_HELP, cls=_Cli)
 @click.version_option(version=__version__, prog_name="afquery", message="%(prog)s %(version)s")
 def cli():
     pass
@@ -202,9 +253,12 @@ def cli():
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries (het|hom|hemi|fail) per WES tech for hom-ref to be assumed. (default: 0 = disabled)")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only — created with --min-dp/--min-gq). (default: 0 = disabled)")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
+@click.option("--ci", is_flag=True, default=False, help=_CI_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
-          min_pass, min_observed, min_quality_evidence, fail_as_ref, no_warn):
+          min_pass, min_observed, min_quality_evidence, fail_as_ref,
+          exclude_no_coverage, ci, no_warn):
     """Query allele frequencies.
 
     Exactly one of --locus, --region, or --from-file must be provided:
@@ -235,6 +289,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             ref=ref, alt=alt, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
     elif region is not None:
         chrom, start, end = _parse_region(region)
@@ -243,6 +298,7 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
     else:
         variants = _parse_variants_file(from_file)
@@ -251,9 +307,10 @@ def query(db, locus, region, from_file, phenotype, sex, ref, alt, tech, fmt,
             phenotype=_expand_tokens(phenotype), sex=sex, tech=_expand_tokens(tech),
             min_pass=min_pass, min_observed=min_observed,
             min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
         )
 
-    _print_results(results, fmt)
+    _print_results(results, fmt, ci)
 
 
 @cli.command("variant-info")
@@ -308,7 +365,7 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @cli.command()
 @click.option("--db",      required=True, help="Path to database directory.")
 @click.option("--input",   "input_vcf",  required=True, help="Input VCF file (plain or .gz).")
-@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file.")
+@click.option("--output",  "output_vcf", required=True, help="Output annotated VCF file, other than the input. Compressed if it ends in .vcf.gz, BCF if in .bcf.")
 @click.option("--phenotype",   multiple=True, help="Phenotype code to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")
 @click.option("--sex",     default="both", type=click.Choice(["male", "female", "both"]), help="Restrict to specified sex. Options: male, female, both. (default: both)")
 @click.option("--tech", multiple=True, help="Technology filter to include. Repeatable; comma-separated or multiple flags. Use ^ prefix to exclude. (default: include all samples)")
@@ -319,9 +376,12 @@ def variant_info_cmd(db, locus, ref, alt, phenotype, sex, tech, fmt,
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries per WES tech (default: 0).")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only) (default: 0).")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
+@click.option("--ci", is_flag=True, default=False, help=_CI_HELP)
 @click.option("--no-warn", is_flag=True, default=False, help="Suppress AfqueryWarning messages.")
 def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
-             min_pass, min_observed, min_quality_evidence, fail_as_ref, no_warn):
+             min_pass, min_observed, min_quality_evidence, fail_as_ref,
+             exclude_no_coverage, ci, no_warn):
     """Annotate a VCF with allele frequency INFO fields.
 
     The following INFO fields are added to each variant:
@@ -336,23 +396,37 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
       AFQUERY_N_HOM_ALT   homozygous alt count, diploid; every carrier on chrM (per ALT)
       AFQUERY_N_HEMI      hemizygous carrier count, males on chrX non-PAR and chrY (per ALT)
       AFQUERY_N_HOM_REF   homozygous ref count (per ALT)
-      AFQUERY_N_FAIL      samples with a failed call: FILTER!=PASS or a genotype
-                          inconsistent with ploidy (per site)
+      AFQUERY_N_FAIL      samples with a failed call: FILTER!=PASS, a genotype
+                          inconsistent with ploidy, or a variant repeated with
+                          different genotypes (per site)
       AFQUERY_N_NO_COVERAGE  eligible samples lacking coverage evidence (per ALT)
+
+    With --ci, also:
+
+    \b
+      AFQUERY_AF_CI_LOW   lower bound of the 95% confidence interval of AF (per ALT)
+      AFQUERY_AF_CI_HIGH  upper bound of the 95% confidence interval of AF (per ALT)
+      AFQUERY_FAF95       filtering allele frequency at 95% confidence (per ALT)
     """
     if no_warn:
         import warnings
         from .models import AfqueryWarning
         warnings.filterwarnings("ignore", category=AfqueryWarning)
     _configure_logging(verbose)
+    import shutil
+
     database = Database(db)
-    stats = database.annotate_vcf(
-        input_vcf, output_vcf,
-        phenotype=_expand_tokens(phenotype), sex=sex,
-        tech=_expand_tokens(tech), n_workers=threads,
-        min_pass=min_pass, min_observed=min_observed,
-        min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
-    )
+    try:
+        stats = database.annotate_vcf(
+            input_vcf, output_vcf,
+            phenotype=_expand_tokens(phenotype), sex=sex,
+            tech=_expand_tokens(tech), n_workers=threads,
+            min_pass=min_pass, min_observed=min_observed,
+            min_quality_evidence=min_quality_evidence, fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage, ci=ci,
+        )
+    except shutil.SameFileError as exc:
+        raise click.UsageError(str(exc)) from exc
     click.echo(
         f"Annotated {stats['n_annotated']} variants "
         f"({stats['n_uncovered']} uncovered, {stats['n_variants']} total)."
@@ -379,9 +453,11 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
 @click.option("--min-observed", default=0, type=int, help="Min any-VCF entries per WES tech (default: 0).")
 @click.option("--min-quality-evidence", default=0, type=int, help="Min quality-passing carriers per WES tech (Phase 2 DBs only) (default: 0).")
 @click.option("--fail-as-ref", is_flag=True, default=False, help="Count samples with a failed call at the position (N_FAIL) as hom-ref in AN instead of leaving them out. (default: false)")
+@click.option("--exclude-no-coverage", is_flag=True, default=False, help=_EXCLUDE_NO_COVERAGE_HELP)
 def dump(db, output, chrom, start, end, phenotype, sex, tech,
          by_sex, by_tech, by_phenotype, all_groups, threads, all_variants, verbose,
-         min_pass, min_observed, min_quality_evidence, fail_as_ref):
+         min_pass, min_observed, min_quality_evidence, fail_as_ref,
+         exclude_no_coverage):
     """Export allele frequencies to CSV.
 
     By default only variants with AC > 0 are exported. Use --all-variants to
@@ -398,6 +474,10 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
     Supports disaggregation by sex (--by-sex), technology (--by-tech),
     phenotype (--by-phenotype), or all combinations (--all-groups); each
     group repeats the columns from AC onwards, suffixed with its label.
+
+    The coverage criteria are evaluated within each group, on its own carriers,
+    so with --exclude-no-coverage a technology kept in the whole population may
+    be dropped from a group, and the groups need not add up to the total.
     """
     _configure_logging(verbose)
 
@@ -428,6 +508,7 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
             min_observed=min_observed,
             min_quality_evidence=min_quality_evidence,
             fail_as_ref=fail_as_ref,
+            exclude_no_coverage=exclude_no_coverage,
         )
     except DumpColumnError as exc:
         raise click.UsageError(str(exc)) from exc
@@ -543,15 +624,15 @@ def version_set(db, new_version):
 
 
 @cli.command("create-db")
-@click.option("--manifest",     required=True, help="Path to TSV manifest file.")
+@click.option("--manifest",     required=True, help="Path to TSV manifest file. An optional padding_bp column adds, per sample, that many bases to each side of the capture regions (default 0; samples of one technology may differ; values above 0 are an error for WGS).")
 @click.option("--output-dir",   required=True, help="Path to output database directory.")
 @click.option("--genome-build", required=True, type=click.Choice(["GRCh37", "GRCh38"]), help="Reference genome build. Options: GRCh37, GRCh38.")
 @click.option("--threads",      default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--build-threads", default=None, type=int, help="Max parallel workers for the build phase. (default: min(cpu_count, n_buckets))")
 @click.option("--build-memory", default="2GB", help="DuckDB memory limit per build worker. Increase for WGS or dense regions. (default: 2GB)")
 @click.option("--tmp-dir",      default=None, help="Temporary directory for intermediate files. (default: {output_dir}/.tmp_preprocess)")
-@click.option("--bed-dir",      default=None, help="Directory containing BED files for WES technologies.")
-@click.option("--force", is_flag=True, default=False, help="Delete any partial results and restart from scratch. (default: False)")
+@click.option("--bed-dir",      default=None, help="Directory with one <tech_name>.bed per non-WGS technology. The padding_bp of each sample widens these regions.")
+@click.option("--force", is_flag=True, default=False, help="Delete the database or partial results in --output-dir and start from scratch. (default: False)")
 @click.option("--db-version", "db_version", default="1.0", help="Version label for this database. (default: 1.0)")
 @click.option("--min-dp",      default=0,   type=int,   help="Phase 2: minimum FORMAT/DP for a carrier to count as quality evidence. (default: 0 = disabled)")
 @click.option("--min-gq",      default=0,   type=int,   help="Phase 2: minimum FORMAT/GQ for a carrier to count as quality evidence. (default: 0 = disabled)")
@@ -562,7 +643,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
                       min_dp, min_gq, min_qual, min_covered, verbose):
     """Create a new query database from a VCF manifest."""
     _configure_logging(verbose)
-    from .preprocess import run_preprocess
+    from .preprocess import ExistingDatabaseError, run_preprocess
     from .preprocess.manifest import ManifestError
     from .preprocess.ingest import IngestError
     try:
@@ -583,7 +664,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
             min_covered=min_covered,
         )
         click.echo(f"Database written to {output_dir}")
-    except (ManifestError, IngestError) as e:
+    except (ManifestError, IngestError, ExistingDatabaseError) as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
 
@@ -593,6 +674,7 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
 @click.option("--remove-samples", multiple=True, help="Sample name(s) to remove. Repeatable; comma-separated or multiple flags.")
 @click.option("--add-samples",    multiple=True, type=click.Path(exists=True), help="Manifest TSV of new samples to add. Repeatable for multiple manifests.")
 @click.option("--compact",        is_flag=True, help="Remove dead bits from removed samples to reclaim disk space.")
+@click.option("--recover",        is_flag=True, help="Complete an update that was interrupted while its files were being put in place. Any other update does it too.")
 @click.option("--update-sample",  default=None, help="Sample name to update (single-sample metadata mode).")
 @click.option("--set-sex",        default=None, type=click.Choice(["male", "female"]), help="New sex for --update-sample. Options: male, female.")
 @click.option("--set-phenotype",  default=None, help="New phenotype codes (comma-separated) for --update-sample. Replaces all current codes.")
@@ -600,17 +682,18 @@ def create_db_command(manifest, output_dir, genome_build, threads: int | None, b
 @click.option("--operator-note",  default=None, help="Free-text note appended to each changelog entry for this update.")
 @click.option("--threads",        default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--tmp-dir",        default=None, help="Temporary directory for intermediate files. (default: system temp)")
-@click.option("--bed-dir",        default=None, help="Directory containing BED files for WES technologies.")
+@click.option("--bed-dir",        default=None, help="Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning.")
 @click.option("--db-version", "db_version", default=None, help="New version label after update. (default: auto-increment current version)")
 @click.option("--verbose", "-v",  is_flag=True, help="Verbose output with per-item progress. (default: false)")
 def update_db_command(
-    db, remove_samples, add_samples, compact,
+    db, remove_samples, add_samples, compact, recover,
     update_sample, set_sex, set_phenotype, update_samples_file, operator_note,
     threads, tmp_dir, bed_dir, db_version, verbose,
 ):
     """Update an existing database: remove samples, add samples, update metadata, and/or compact.
 
     Operations are applied in order: remove → update-metadata → add → compact.
+    Each one is applied completely or not at all, even if the process is killed.
 
     \b
     Update metadata for a single sample:
@@ -622,9 +705,9 @@ def update_db_command(
       afquery update-db --db ./db/ --update-samples-file changes.tsv
     """
     has_metadata_update = bool(update_sample or update_samples_file)
-    if not any([remove_samples, add_samples, compact, has_metadata_update]):
+    if not any([remove_samples, add_samples, compact, recover, has_metadata_update]):
         raise click.UsageError(
-            "At least one of --remove-samples, --add-samples, --compact, "
+            "At least one of --remove-samples, --add-samples, --compact, --recover, "
             "--update-sample, or --update-samples-file is required."
         )
 
@@ -642,7 +725,7 @@ def update_db_command(
         remove_samples as _remove_samples,
         update_sample_metadata as _update_metadata,
         parse_updates_tsv,
-        UpdateError,
+        recover_update,
     )
     from .preprocess.manifest import ManifestError
     from .preprocess.ingest import IngestError
@@ -650,6 +733,10 @@ def update_db_command(
     from pathlib import Path
 
     try:
+        if recover:
+            click.echo("Completed the interrupted update." if recover_update(db)
+                       else "No interrupted update found.")
+
         if remove_samples:
             names = _expand_tokens(remove_samples)
             result = _remove_samples(db, names)

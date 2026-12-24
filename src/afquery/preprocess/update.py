@@ -2,31 +2,36 @@ import glob as glob_module
 import json
 import logging
 import os
+import shutil
 import sqlite3
 import tempfile
 import time
+import warnings
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-import duckdb
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from pyroaring import BitMap
 
 from .. import storage
 from ..bitmaps import deserialize, serialize, build_phenotype_bitmaps, build_sex_bitmaps, build_tech_bitmaps
+from ..capture import CaptureIndex, has_sample_padding, load_sample_padding
 from ..constants import VALID_GENOME_BUILDS
-from ..models import Sample, Technology
+from ..models import AfqueryWarning, Sample, Technology
 from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_temp_files
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
+from .transaction import (
+    StagedUpdate, UpdateError, exclusive_access, recover_update, replacing, staged_update,
+)
 
 logger = logging.getLogger(__name__)
 
-
-class UpdateError(RuntimeError):
-    pass
+_PARALLEL_SCAN_BYTES = 50_000_000
 
 
 @dataclass
@@ -57,7 +62,9 @@ def _update_manifest(
     sample_count: int,
     next_sample_id: int | None = None,
     db_version: str | None = None,
+    out_path: str | os.PathLike | None = None,
 ) -> None:
+    """Rewrite manifest.json, or write the new version to ``out_path``."""
     path = os.path.join(db_dir, "manifest.json")
     try:
         with open(path) as f:
@@ -70,10 +77,12 @@ def _update_manifest(
         manifest["next_sample_id"] = next_sample_id
     if db_version is not None:
         manifest["db_version"] = db_version
-    tmp_path = path + ".tmp"
-    with open(tmp_path, "w") as f:
+    if out_path is not None:
+        with open(out_path, "w") as f:
+            json.dump(manifest, f, indent=2)
+        return
+    with replacing(path) as tmp_path, open(tmp_path, "w") as f:
         json.dump(manifest, f, indent=2)
-    os.replace(tmp_path, path)
 
 
 def _get_next_sample_id(con: sqlite3.Connection) -> int:
@@ -84,6 +93,50 @@ def _get_next_sample_id(con: sqlite3.Connection) -> int:
 def _get_next_tech_id(con: sqlite3.Connection) -> int:
     row = con.execute("SELECT MAX(tech_id) FROM technologies").fetchone()
     return 0 if row[0] is None else row[0] + 1
+
+
+def store_sample_padding(con: sqlite3.Connection, samples: list[Sample]) -> None:
+    """Record the padding of samples already inserted.
+
+    The column is added only for the first padded sample, so a database that does not
+    use padding keeps the schema older releases know.
+    """
+    padded = [(s.padding_bp, s.sample_id) for s in samples if s.padding_bp > 0]
+    if not padded:
+        return
+    if not has_sample_padding(con):
+        # sqlite3 opens no transaction for DDL on its own. Without one the new column
+        # would survive the rollback of an update that fails later.
+        if not con.in_transaction:
+            con.execute("BEGIN")
+        con.execute("ALTER TABLE samples ADD COLUMN padding_bp INTEGER NOT NULL DEFAULT 0")
+    con.executemany("UPDATE samples SET padding_bp = ? WHERE sample_id = ?", padded)
+
+
+def _warn_if_bed_differs(bed_path: str, tech_name: str, index_path: str) -> None:
+    """Warn if a BED has other regions than those stored for its technology.
+
+    The stored regions always win. They are compared, rather than the paths, because
+    the registered BED may since have been moved or edited in place.
+    """
+    try:
+        same = CaptureIndex.load(index_path).same_regions(CaptureIndex.from_bed(bed_path))
+    except Exception as exc:
+        # The BED of an existing technology is not used, so it cannot fail the update
+        warnings.warn(
+            f"Could not compare {bed_path} with the capture regions stored for technology "
+            f"{tech_name!r} ({type(exc).__name__}: {exc}). The stored regions are kept.",
+            AfqueryWarning, stacklevel=3,
+        )
+        return
+    if not same:
+        warnings.warn(
+            f"{bed_path} differs from the capture regions stored for technology "
+            f"{tech_name!r}. The BED is ignored and the stored regions also apply to "
+            "the new samples. If they were captured with other regions, add them under a "
+            "new tech_name.",
+            AfqueryWarning, stacklevel=3,
+        )
 
 
 def _regenerate_precomputed_bitmaps(con: sqlite3.Connection) -> None:
@@ -117,6 +170,57 @@ def _regenerate_precomputed_bitmaps(con: sqlite3.Connection) -> None:
         )
 
 
+def _bitmap_ids(column: pa.ChunkedArray) -> BitMap:
+    """Every sample_id with a bit in a column of bitmaps."""
+    # Most rows repeat a bitmap of one sample or none, so far fewer are decoded
+    return BitMap.union(BitMap(), *(deserialize(b) for b in pc.unique(column).to_pylist() if b))
+
+
+def _stored_sample_ids(parquet_file: str | os.PathLike) -> BitMap:
+    """Every sample_id with a bit in any bitmap of a Parquet file."""
+    file = pq.ParquetFile(parquet_file)
+    ids = BitMap()
+    for name in file.schema_arrow.names:
+        if name.endswith("_bitmap"):
+            ids |= _bitmap_ids(file.read([name], use_threads=False)[name])
+    return ids
+
+
+def _refuse_unregistered_calls(db_dir: str, first_new_id: int, threads: int) -> None:
+    """Raise UpdateError if any stored call has a sample_id not assigned yet.
+
+    Releases up to 0.8.0 left them when an update was interrupted, and the samples about
+    to be added would inherit them. The whole database is read, not only the files that
+    the new samples touch: the calls can be anywhere. It takes about a tenth of the time
+    of merging into the same files.
+    """
+    files = [str(p) for p in storage.iter_variant_parquets(os.path.join(db_dir, "variants"))]
+    # Starting the processes takes longer than reading a small database
+    if threads > 1 and sum(map(os.path.getsize, files)) > _PARALLEL_SCAN_BYTES:
+        with ProcessPoolExecutor(min(threads, len(files))) as pool:
+            stored = list(pool.map(_stored_sample_ids, files))
+    else:
+        stored = [_stored_sample_ids(f) for f in files]
+    for path, ids in zip(files, stored):
+        if ids and ids.max() >= first_new_id:
+            raise UpdateError(
+                f"{path} holds calls of samples that are not in the database, left by an "
+                "update that an older release did not finish. Remove them with "
+                f"'afquery update-db --db {db_dir} --compact' and add the samples again."
+            )
+
+
+def _read_variants(path: str | os.PathLike) -> pa.Table:
+    """A file of variants, with an empty bitmap in the columns an older release lacks."""
+    table = pq.read_table(path)
+    empty = pa.scalar(serialize(BitMap()), type=pa.large_binary())
+    return pa.table(
+        [table[f.name].cast(f.type) if f.name in table.schema.names
+         else pa.repeat(empty, len(table)) for f in PARQUET_SCHEMA],
+        schema=PARQUET_SCHEMA,
+    )
+
+
 def _merge_rows_into_file(
     out_path: str,
     new_rows: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]],
@@ -124,8 +228,9 @@ def _merge_rows_into_file(
     min_covered: int,
     wes_tech_bitmaps: dict[int, BitMap] | None,
     row_group_size: int,
+    staged: StagedUpdate,
 ) -> tuple[int, int]:
-    """Merge pre-aggregated rows into one Parquet file, rewriting it atomically.
+    """Merge pre-aggregated rows into one Parquet file, staging its new version.
 
     `out_path` is a flat per-chromosome file or a single bucket; the read, merge,
     Phase 2 recompute, sort and write are identical either way.
@@ -137,29 +242,23 @@ def _merge_rows_into_file(
 
     Returns (new_variants, updated_variants).
     """
-    # Read existing Parquet via pyarrow (NOT DuckDB — need Python bitmap deserialization)
-    existing: dict[tuple, tuple[BitMap, BitMap, BitMap, BitMap, BitMap]] = {}
-    if os.path.exists(out_path):
-        table = pq.read_table(out_path)
-        existing_has_fail = "fail_bitmap" in table.schema.names
-        existing_has_phase2 = (
-            "filtered_bitmap" in table.schema.names
-            and "quality_pass_bitmap" in table.schema.names
-        )
-        for i in range(len(table)):
-            pos = table["pos"][i].as_py()
-            ref = table["ref"][i].as_py()
-            alt = table["alt"][i].as_py()
-            het_bm = deserialize(table["het_bitmap"][i].as_py())
-            hom_bm = deserialize(table["hom_bitmap"][i].as_py())
-            fail_bm = deserialize(table["fail_bitmap"][i].as_py()) if existing_has_fail else BitMap()
-            if existing_has_phase2:
-                filt_bm = deserialize(table["filtered_bitmap"][i].as_py())
-                qp_bm = deserialize(table["quality_pass_bitmap"][i].as_py())
-            else:
-                filt_bm = BitMap()
-                qp_bm = BitMap()
-            existing[(pos, ref, alt)] = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
+    recompute_phase2 = bool(has_phase2 and wes_tech_bitmaps and min_covered > 0)
+    if not new_rows and not recompute_phase2:
+        return (0, 0)
+
+    # Only the rows that may change are handled one by one, and an update touches few
+    # of the variants of a file. The recomputation can move any row.
+    stored = _read_variants(out_path) if os.path.exists(out_path) else PARQUET_SCHEMA.empty_table()
+    if recompute_phase2:
+        kept = stored.slice(0, 0)
+    else:
+        positions = pa.array({row[0] for row in new_rows}, type=pa.uint32())
+        touched = pc.is_in(stored["pos"], value_set=positions)
+        kept, stored = stored.filter(pc.invert(touched)), stored.filter(touched)
+
+    columns = [stored[name].to_pylist() for name in PARQUET_SCHEMA.names]
+    # (pos, ref, alt) -> its serialized bitmaps, in the order of the schema
+    rows = {key: list(bitmaps) for key, bitmaps in zip(zip(*columns[:3]), zip(*columns[3:]))}
 
     dirty = bool(new_rows)
     new_variants = 0
@@ -167,55 +266,43 @@ def _merge_rows_into_file(
 
     for pos, ref, alt, new_het, new_hom, new_fail, new_qp in new_rows:
         key = (pos, ref, alt)
-        if key in existing:
-            old_het, old_hom, old_fail, old_filt, old_qp = existing[key]
-            existing[key] = (
-                old_het | new_het,
-                old_hom | new_hom,
-                old_fail | new_fail,
-                old_filt,
-                old_qp | new_qp,
-            )
+        added = (new_het, new_hom, new_fail, BitMap(), new_qp)
+        if key in rows:
+            rows[key] = [
+                serialize(deserialize(old) | new) if new else old
+                for old, new in zip(rows[key], added)
+            ]
             updated_variants += 1
         else:
-            existing[key] = (new_het, new_hom, new_fail, BitMap(), new_qp)
+            rows[key] = [serialize(bm) for bm in added]
             new_variants += 1
 
     # Phase 2: recompute filtered_bitmap per row (all rows, since merging may shift any tech)
-    if has_phase2 and wes_tech_bitmaps and min_covered > 0:
-        for key, (het, hom, fail, old_filt, qp) in existing.items():
+    if recompute_phase2:
+        for row in rows.values():
+            het, hom, fail, old_filt, qp = map(deserialize, row)
             carrier_set = het | hom | fail
             new_filt = BitMap()
             for tech_bm in wes_tech_bitmaps.values():
-                qp_count = len(qp & tech_bm)
-                if qp_count < min_covered:
-                    new_filt |= (tech_bm - carrier_set)
+                if len(qp & tech_bm) < min_covered:
+                    new_filt |= tech_bm - carrier_set
             if new_filt != old_filt:
                 dirty = True
-            existing[key] = (het, hom, fail, new_filt, qp)
+                row[3] = serialize(new_filt)
 
     # Nothing moved: leave the file alone. Only reachable when new_rows was empty.
-    if not dirty or not existing:
+    if not dirty or not rows:
         return (0, 0)
 
-    # Sort by (pos, alt) and write atomically
-    sorted_keys = sorted(existing.keys(), key=lambda k: (k[0], k[2]))
+    # Sorted by (pos, alt). All the rows of a position are on the same side, so the
+    # two sides are put together by position alone.
+    keys = sorted(rows, key=lambda k: (k[0], k[2]))
+    table = _make_table(*zip(*keys), *zip(*(rows[k] for k in keys)))
+    if len(kept):
+        table = pa.concat_tables([kept, table])
+        table = table.take(pc.sort_indices(table["pos"])).combine_chunks()
 
-    table = _make_table(
-        [k[0] for k in sorted_keys],
-        [k[1] for k in sorted_keys],
-        [k[2] for k in sorted_keys],
-        [serialize(existing[k][0]) for k in sorted_keys],
-        [serialize(existing[k][1]) for k in sorted_keys],
-        [serialize(existing[k][2]) for k in sorted_keys],
-        [serialize(existing[k][3]) for k in sorted_keys],
-        [serialize(existing[k][4]) for k in sorted_keys],
-    )
-
-    storage.ensure_parent(out_path)
-    tmp_path = out_path + ".tmp"
-    pq.write_table(table, tmp_path, row_group_size=row_group_size)
-    os.replace(tmp_path, out_path)
+    pq.write_table(table, staged.path_for(out_path), row_group_size=row_group_size)
 
     return (new_variants, updated_variants)
 
@@ -224,12 +311,14 @@ def _merge_chromosome_parquet(
     chrom: str,
     db_dir: str,
     update_tmp_dir: str,
+    staged: StagedUpdate,
     row_group_size: int = 100_000,
     coverage_filter: dict | None = None,
     wes_tech_bitmaps: dict[int, BitMap] | None = None,
     layout: str | None = None,
+    threads: int | None = None,
 ) -> tuple[int, int]:
-    """Merge new temp files into a chromosome's variant store.
+    """Merge new temp files into a chromosome's variant store, staging the result.
 
     Returns (new_variants, updated_variants).
 
@@ -265,7 +354,7 @@ def _merge_chromosome_parquet(
         ", list(dp ORDER BY sample_id), list(gq ORDER BY sample_id), list(qual ORDER BY sample_id)"
         if new_has_quality else ""
     )
-    con = duckdb.connect()
+    con = storage.connect(threads)
     try:
         rows = con.execute(
             f"""
@@ -338,7 +427,7 @@ def _merge_chromosome_parquet(
     if chrom_fmt == storage.FLAT:
         return _merge_rows_into_file(
             str(storage.flat_path(variants_dir, chrom)), prepared,
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
         )
 
     by_bucket: dict[int, list] = {}
@@ -356,7 +445,7 @@ def _merge_chromosome_parquet(
     for bid in sorted(target_ids):
         n, u = _merge_rows_into_file(
             str(storage.bucket_path(variants_dir, chrom, bid)), by_bucket.get(bid, []),
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size,
+            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
         )
         total_new += n
         total_updated += u
@@ -364,8 +453,10 @@ def _merge_chromosome_parquet(
     return (total_new, total_updated)
 
 
-def _clear_bits_from_parquet(parquet_file: str, removal_ids: BitMap) -> None:
-    """Clear removal_ids bits from het/hom/fail/filtered/quality_pass bitmaps. Rewrites atomically if dirty."""
+def _clear_bits_from_parquet(
+    parquet_file: str, removal_ids: BitMap, staged: StagedUpdate,
+) -> None:
+    """Clear removal_ids bits from het/hom/fail/filtered/quality_pass bitmaps. Stages a new version if dirty."""
     table = pq.read_table(parquet_file)
     has_phase2 = (
         "filtered_bitmap" in table.schema.names
@@ -422,9 +513,7 @@ def _clear_bits_from_parquet(parquet_file: str, removal_ids: BitMap) -> None:
         schema=PARQUET_SCHEMA,
     )
 
-    tmp_path = parquet_file + ".tmp"
-    pq.write_table(new_table, tmp_path)
-    os.replace(tmp_path, parquet_file)
+    pq.write_table(new_table, staged.path_for(parquet_file))
 
 
 # ---- Public functions ----
@@ -447,7 +536,7 @@ def parse_updates_tsv(path: str) -> list[dict]:
         UpdateError: If required columns are missing.
     """
     updates: list[dict] = []
-    with open(path) as fh:
+    with open(path, encoding="utf-8-sig") as fh:
         header: list[str] | None = None
         for raw_line in fh:
             line = raw_line.rstrip("\n")
@@ -517,11 +606,8 @@ def update_sample_metadata(
     if not updates:
         return []
 
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    manifest = _read_manifest(db_dir)
-
-    con = sqlite3.connect(db_path)
-    try:
+    with exclusive_access(db_dir) as con:
+        manifest = _read_manifest(db_dir)
         existing_samples: dict[str, int] = {
             r[0]: r[1]
             for r in con.execute(
@@ -621,17 +707,16 @@ def update_sample_metadata(
             changelog_entries.append(entry)
 
         _regenerate_precomputed_bitmaps(con)
+
+        # The commit applies every change at once. A failure between the two only
+        # leaves a version label increased for nothing.
+        current_version = manifest.get("db_version", "1.0")
+        _update_manifest(
+            db_dir,
+            manifest["sample_count"],
+            db_version=_bump_version(current_version),
+        )
         con.commit()
-
-    finally:
-        con.close()
-
-    current_version = manifest.get("db_version", "1.0")
-    _update_manifest(
-        db_dir,
-        manifest["sample_count"],
-        db_version=_bump_version(current_version),
-    )
 
     logger.info(
         "[update-metadata] Done. %d field change(s) applied.", len(changelog_entries)
@@ -648,47 +733,50 @@ def add_samples(
     genome_build: str | None = None,
     db_version: str | None = None,
 ) -> dict:
-    """Add new samples to the database without full rebuild."""
+    """Add new samples to the database without full rebuild.
+
+    A technology already in the database keeps its capture regions; a BED with other
+    regions only causes a warning. The new samples may have any ``padding_bp``, and
+    those already stored keep theirs.
+    """
     # Resolve threads: None → all available CPU cores
     effective_threads = max(1, os.cpu_count() or 1) if threads is None else max(1, threads)
 
-    # 1. Read DB manifest
-    manifest = _read_manifest(db_dir)
-    db_genome_build = manifest["genome_build"]
+    # Nothing below changes the database until staged.commit()
+    with staged_update(db_dir) as staged:
+        con = staged.con
+        total_new = 0
+        total_updated = 0
 
-    # 2. Validate genome build if provided
-    if genome_build is not None and genome_build != db_genome_build:
-        raise UpdateError(
-            f"genome_build mismatch: DB has '{db_genome_build}', got '{genome_build}'"
-        )
+        # 1. Read DB manifest
+        manifest = _read_manifest(db_dir)
+        db_genome_build = manifest["genome_build"]
 
-    # 3. Refuse a database that already stores a chromosome in both layouts.
-    # Checked before ingest so an operator is not told this after hours of work.
-    mixed = storage.mixed_layout_chroms(os.path.join(db_dir, "variants"))
-    if mixed:
-        raise UpdateError(
-            "Mixed variant layout: chromosome(s) "
-            + ", ".join(mixed)
-            + " have both variants/<chrom>/ (bucketed) and variants/<chrom>.parquet. "
-            "The flat files were written by an older update-db and are invisible to "
-            "queries; adding more samples would compound the error. Run "
-            "'afquery check --db <db>' and follow the recovery procedure in the "
-            "troubleshooting guide before retrying."
-        )
+        # 2. Validate genome build if provided
+        if genome_build is not None and genome_build != db_genome_build:
+            raise UpdateError(
+                f"genome_build mismatch: DB has '{db_genome_build}', got '{genome_build}'"
+            )
 
-    # 4. Parse new manifest
-    samples_raw, techs_raw = parse_manifest(manifest_path, bed_dir)
+        # 3. Refuse a database that already stores a chromosome in both layouts.
+        # Checked before ingest so an operator is not told this after hours of work.
+        mixed = storage.mixed_layout_chroms(os.path.join(db_dir, "variants"))
+        if mixed:
+            raise UpdateError(
+                "Mixed variant layout: chromosome(s) "
+                + ", ".join(mixed)
+                + " have both variants/<chrom>/ (bucketed) and variants/<chrom>.parquet. "
+                "The flat files were written by an older update-db and are invisible to "
+                "queries; adding more samples would compound the error. Run "
+                "'afquery check --db <db>' and follow the recovery procedure in the "
+                "troubleshooting guide before retrying."
+            )
 
-    logger.info("[add-samples] Adding %d new sample(s)...", len(samples_raw))
+        # 4. Parse new manifest
+        samples_raw, techs_raw = parse_manifest(manifest_path, bed_dir)
 
-    # 5. Open connection
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    con = sqlite3.connect(db_path)
+        logger.info("[add-samples] Adding %d new sample(s)...", len(samples_raw))
 
-    total_new = 0
-    total_updated = 0
-
-    try:
         # 6. Check for duplicate sample names
         existing_names = {
             r[0] for r in con.execute("SELECT sample_name FROM samples").fetchall()
@@ -706,19 +794,20 @@ def add_samples(
         manifest_next = manifest.get("next_sample_id")
         db_next = _get_next_sample_id(con)
         starting_id = max(manifest_next if manifest_next is not None else 0, db_next)
+        _refuse_unregistered_calls(db_dir, starting_id, effective_threads)
         new_samples = [
             Sample(
                 sample_id=starting_id + i,
                 sample_name=ps.sample_name,
                 sex=ps.sex,
                 tech_id=-1,  # filled below
+                padding_bp=ps.padding_bp,
             )
             for i, ps in enumerate(samples_raw)
         ]
 
         # 8. Handle technologies
         capture_dir = os.path.join(db_dir, "capture")
-        os.makedirs(capture_dir, exist_ok=True)
 
         existing_techs = {
             r[1]: (r[0], r[2])
@@ -732,7 +821,13 @@ def add_samples(
 
         for pt in techs_raw:
             if pt.tech_name in existing_techs:
-                tech_name_to_id[pt.tech_name] = existing_techs[pt.tech_name][0]
+                tech_id = existing_techs[pt.tech_name][0]
+                tech_name_to_id[pt.tech_name] = tech_id
+                if pt.bed_path is not None:
+                    _warn_if_bed_differs(
+                        pt.bed_path, pt.tech_name,
+                        os.path.join(capture_dir, f"tech_{tech_id}.pickle"),
+                    )
             else:
                 tech_id = next_tech_id
                 next_tech_id += 1
@@ -743,26 +838,45 @@ def add_samples(
                 tech = Technology(
                     tech_id=tech_id, tech_name=pt.tech_name, bed_path=pt.bed_path
                 )
-                build_capture_indices([tech], capture_dir)
+                index_path = staged.path(f"capture/tech_{tech_id}.pickle")
+                build_capture_indices([tech], str(index_path.parent))
                 tech_name_to_id[pt.tech_name] = tech_id
 
         # Assign tech_ids to new samples
         for i, ps in enumerate(samples_raw):
             new_samples[i].tech_id = tech_name_to_id[ps.tech_name]
 
+        # Before ingest, so an unreadable index is not found after hours of work
+        for tech_id in sorted({s.tech_id for s in new_samples if s.padding_bp > 0}):
+            name = f"capture/tech_{tech_id}.pickle"
+            new_path = str(staged.path(name))
+            path = new_path if os.path.exists(new_path) else os.path.join(db_dir, name)
+            try:
+                index = CaptureIndex.load(path)
+            except Exception as exc:
+                raise UpdateError(f"Cannot read capture index {path}: {exc}") from exc
+            index.save_for_padded_samples(new_path)
+
         vcf_paths = [ps.vcf_path for ps in samples_raw]
 
-        # 9. Ingest VCFs into fresh tmp_dir
-        auto_tmp = tmp_dir is None
-        if auto_tmp:
-            tmp_dir = tempfile.mkdtemp(prefix="afquery_update_")
+        # 9. Ingest VCFs into a fresh directory, also inside a given tmp_dir: every
+        # sample file in it is merged, so those of another run must not be there
+        try:
+            if tmp_dir is not None:
+                os.makedirs(tmp_dir, exist_ok=True)
+            work_dir = tempfile.mkdtemp(prefix="afquery_update_", dir=tmp_dir)
+        except OSError as exc:
+            raise UpdateError(
+                f"Cannot use {tmp_dir or tempfile.gettempdir()} for temporary files: "
+                f"{exc.strerror}"
+            ) from exc
 
         try:
-            ingest_all(new_samples, vcf_paths, tmp_dir, db_genome_build,
+            ingest_all(new_samples, vcf_paths, work_dir, db_genome_build,
                        n_workers=effective_threads)
 
             # 10. Collect chroms from new temp files
-            chroms = get_chroms_in_temp_files(tmp_dir)
+            chroms = get_chroms_in_temp_files(work_dir, effective_threads)
 
             # Phase 2: build WES tech bitmaps from CURRENT DB state (existing + new samples)
             # so that filtered_bitmap recomputation uses the merged cohort.
@@ -804,18 +918,17 @@ def add_samples(
             layout = storage.detect_layout(variants_dir)
             for chrom in chroms:
                 n, u = _merge_chromosome_parquet(
-                    chrom, db_dir, tmp_dir,
+                    chrom, db_dir, work_dir, staged,
                     coverage_filter=coverage_filter,
                     wes_tech_bitmaps=wes_tech_bitmaps or None,
                     layout=layout,
+                    threads=effective_threads,
                 )
                 total_new += n
                 total_updated += u
                 logger.debug("  [add-samples] Merged %s: %d new, %d updated", chrom, n, u)
         finally:
-            if auto_tmp:
-                import shutil
-                shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
 
         # 12. Insert new samples and Phenotype pairs into SQLite
         ingested_at = datetime.now(timezone.utc).isoformat()
@@ -825,6 +938,7 @@ def add_samples(
             [(s.sample_id, s.sample_name, s.sex, s.tech_id, vcf_paths[i], ingested_at)
              for i, s in enumerate(new_samples)],
         )
+        store_sample_padding(con, new_samples)
         sample_phenotype_pairs = [
             (starting_id + i, code)
             for i, ps in enumerate(samples_raw)
@@ -842,21 +956,18 @@ def add_samples(
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("add_samples", ingested_at, sample_names_json, f"{len(new_samples)} samples added"),
         )
-        con.commit()
-
         # sample_count is the number of samples the database holds, which is not
         # the next free id once anything has been removed.
         sample_count = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
 
-    finally:
-        con.close()
-
-    # 15. Update manifest (persist next_sample_id so future adds don't reuse IDs)
-    next_id = starting_id + len(new_samples)
-    # Resolve db_version: explicit value overrides auto-bump
-    current_version = manifest.get("db_version", "1.0")
-    new_version = db_version if db_version is not None else _bump_version(current_version)
-    _update_manifest(db_dir, sample_count, next_sample_id=next_id, db_version=new_version)
+        # 15. Update manifest (persist next_sample_id so future adds don't reuse IDs)
+        next_id = starting_id + len(new_samples)
+        # Resolve db_version: explicit value overrides auto-bump
+        current_version = manifest.get("db_version", "1.0")
+        new_version = db_version if db_version is not None else _bump_version(current_version)
+        _update_manifest(db_dir, sample_count, next_sample_id=next_id, db_version=new_version,
+                         out_path=staged.path("manifest.json"))
+        staged.commit()
 
     logger.info("[add-samples] Done. %d sample(s) added.", len(new_samples))
 
@@ -872,12 +983,11 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
     if not sample_names:
         return {"removed": [], "not_found": []}
 
-    manifest = _read_manifest(db_dir)
+    # Nothing below changes the database until staged.commit()
+    with staged_update(db_dir) as staged:
+        con = staged.con
+        manifest = _read_manifest(db_dir)
 
-    db_path = os.path.join(db_dir, "metadata.sqlite")
-    con = sqlite3.connect(db_path)
-
-    try:
         # 1. Look up sample IDs for given names
         placeholders = ",".join("?" * len(sample_names))
         rows = con.execute(
@@ -898,7 +1008,7 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
         # 2-3. Clear bits from every Parquet file, in either layout
         variants_dir = os.path.join(db_dir, "variants")
         for pq_file in storage.iter_variant_parquets(variants_dir):
-            _clear_bits_from_parquet(str(pq_file), removal_ids)
+            _clear_bits_from_parquet(str(pq_file), removal_ids, staged)
             logger.debug("  [remove-samples] %s cleared", pq_file.name)
 
         # 4-5. Delete from SQLite
@@ -917,7 +1027,6 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
             "INSERT INTO changelog (event_type, event_time, sample_names, notes) VALUES (?, ?, ?, ?)",
             ("remove_samples", event_time, removed_names_json, f"{len(found_names)} samples removed"),
         )
-        con.commit()
 
         # 7. Get new count and preserve next_sample_id for future adds
         new_count = con.execute("SELECT COUNT(*) FROM samples").fetchone()[0]
@@ -926,11 +1035,10 @@ def remove_samples(db_dir: str, sample_names: list[str]) -> dict:
         # next_sample_id should always be at least max_id + 1 (from manifest or DB)
         next_id = max(manifest.get("next_sample_id", max_id + 1), max_id + 1)
 
-    finally:
-        con.close()
-
-    # 8. Update manifest (preserve next_sample_id to prevent reuse after removal)
-    _update_manifest(db_dir, new_count, next_sample_id=next_id)
+        # 8. Update manifest (preserve next_sample_id to prevent reuse after removal)
+        _update_manifest(db_dir, new_count, next_sample_id=next_id,
+                         out_path=staged.path("manifest.json"))
+        staged.commit()
 
     logger.info("[remove-samples] Done.")
 
@@ -949,6 +1057,19 @@ def check_database(db_dir: str) -> list[CheckResult]:
 
     def info(msg: str) -> None:
         results.append(CheckResult("info", msg))
+
+    # Check 0: no update is half applied (manifest.json is missing meanwhile)
+    try:
+        storage.check_readable(db_dir)
+    except storage.InterruptedUpdateError as e:
+        err(str(e))
+        return results
+    if os.path.exists(os.path.join(db_dir, storage.STAGING_DIR)):
+        warn(
+            f"{storage.STAGING_DIR} belongs to an update that is running or was "
+            "interrupted before changing anything. The database is not affected, and the "
+            "next update-db deletes it."
+        )
 
     # Check 1: manifest.json exists
     manifest_path = os.path.join(db_dir, "manifest.json")
@@ -1001,7 +1122,8 @@ def check_database(db_dir: str) -> list[CheckResult]:
         return results
 
     n_techs = 0
-    max_sample_id = -1
+    n_padded = 0
+    registered_names: dict[int, str] = {}
 
     try:
         # Check 7: sample_count matches COUNT(*) FROM samples
@@ -1017,17 +1139,21 @@ def check_database(db_dir: str) -> list[CheckResult]:
             r[0] for r in con.execute("SELECT tech_id FROM technologies").fetchall()
         ]
         n_techs = len(tech_ids)
+        n_padded = len(load_sample_padding(con))
         capture_dir = os.path.join(db_dir, "capture")
         for tech_id in tech_ids:
             pickle_path = os.path.join(capture_dir, f"tech_{tech_id}.pickle")
             if not os.path.exists(pickle_path):
                 err(f"Missing capture index: tech_{tech_id}.pickle")
 
-        max_sid_row = con.execute("SELECT MAX(sample_id) FROM samples").fetchone()
-        max_sample_id = max_sid_row[0] if max_sid_row[0] is not None else -1
+        registered_names = dict(con.execute("SELECT sample_id, sample_name FROM samples"))
 
     finally:
         con.close()
+
+    registered = BitMap(registered_names)
+    next_sample_id = max(manifest.get("next_sample_id") or 0, max(registered_names, default=-1) + 1)
+    stored, carriers = BitMap(), BitMap()    # sample_ids in any bitmap, and in those of calls
 
     # Check 9: variants/ directory exists
     variants_dir = os.path.join(db_dir, "variants")
@@ -1092,18 +1218,34 @@ def check_database(db_dir: str) -> list[CheckResult]:
             if pairs != sorted(pairs):
                 warn(f"{label}: rows not sorted by (pos, alt)")
 
-        # Check 13: bitmap max element ≤ max(sample_id) (sample first 1000 rows)
-        sample_limit = min(1000, len(table))
-        for i in range(sample_limit):
-            for field in ("het_bitmap", "hom_bitmap"):
-                bm_bytes = table[field][i].as_py()
-                if bm_bytes:
-                    bm = deserialize(bm_bytes)
-                    if bm and max(bm) > max_sample_id:
-                        err(
-                            f"{label} row {i}: {field} contains sample_id "
-                            f"{max(bm)} > max sample_id {max_sample_id}"
-                        )
+        # Check 13: every bit belongs to a registered sample, and vice versa
+        for name in table.schema.names:
+            if name.endswith("_bitmap"):
+                ids = _bitmap_ids(table[name])
+                stored |= ids
+                if name != "filtered_bitmap":
+                    carriers |= ids
+
+    unregistered = stored - registered
+    if unregistered:
+        # Queries ignore them, but an older release gives the next ids to new samples
+        severity = err if unregistered.max() >= next_sample_id else warn
+        severity(
+            f"The Parquet files hold calls of {len(unregistered)} sample(s) that are not in "
+            "the database, left by an interrupted update of an older release or by a "
+            "removal. Queries ignore them, but do not add samples with afquery 0.8.0 or "
+            "earlier, which would inherit them. Remove them with 'afquery update-db --db "
+            f"{db_dir} --compact'."
+        )
+    silent = registered - carriers
+    if silent and parquet_files:
+        names = [registered_names[i] for i in list(silent)[:5]]
+        warn(
+            f"{len(silent)} sample(s) have no calls at all: {', '.join(names)}"
+            f"{', ...' if len(silent) > 5 else ''}. They count as homozygous reference "
+            "wherever they are covered. Unless their VCFs are empty, an interrupted update "
+            "of an older release lost their calls: remove the samples and add them again."
+        )
 
     # Check 14: info summary
     info(
@@ -1112,5 +1254,7 @@ def check_database(db_dir: str) -> list[CheckResult]:
         f"chroms={n_chroms}, "
         f"techs={n_techs}"
     )
+    if n_padded:
+        info(f"{n_padded} sample(s) with padded capture regions (padding_bp > 0)")
 
     return results

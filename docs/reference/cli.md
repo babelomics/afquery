@@ -27,15 +27,15 @@ afquery create-db [OPTIONS]
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `--manifest` | TEXT | **required** | Path to TSV manifest file |
+| `--manifest` | TEXT | **required** | Path to TSV manifest file. It may have a [`padding_bp`](../guides/manifest-format.md#padding-capture-regions) column. |
 | `--output-dir` | TEXT | **required** | Path to output database directory |
 | `--genome-build` | `GRCh37`\|`GRCh38` | **required** | Reference genome build |
-| `--threads` | INTEGER | all CPUs | Worker threads for the ingest phase (VCF parsing) |
+| `--threads` | INTEGER | all CPUs | Parallel processes for the ingest phase (VCF parsing), and DuckDB threads to merge the samples. Also the upper limit of `--build-threads` |
 | `--build-threads` | INTEGER | min(cpu_count, n_buckets) | Max parallel workers for the build phase (DuckDB) |
 | `--build-memory` | TEXT | `2GB` | DuckDB memory limit per build worker |
 | `--tmp-dir` | TEXT | `{output_dir}/.tmp_preprocess` | Temporary directory for intermediate files |
-| `--bed-dir` | TEXT | None | Directory containing BED files for WES technologies |
-| `--force` | flag | False | Delete any partial results and restart from scratch |
+| `--bed-dir` | TEXT | None | Directory with one `<tech_name>.bed` per non-WGS technology. Each sample's `padding_bp` widens these regions. |
+| `--force` | flag | False | Delete the database or partial results in `--output-dir` and start from scratch |
 | `--db-version` | TEXT | `1.0` | Version label for this database |
 | `--min-dp` | INTEGER | `0` | Minimum `FORMAT/DP` for a carrier to count as quality evidence (0 = disabled) |
 | `--min-gq` | INTEGER | `0` | Minimum `FORMAT/GQ` for a carrier to count as quality evidence (0 = disabled) |
@@ -71,6 +71,8 @@ Exactly one of `--locus`, `--region`, or `--from-file` must be provided.
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries (`het\|hom\|hemi\|fail`) per partially-covered tech for hom-ref to be assumed. (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `--ci` | flag | False | Add `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci). |
 | `--no-warn` | flag | False | Suppress warnings for unknown phenotypes, technologies, and chromosomes |
 
 ---
@@ -87,21 +89,24 @@ afquery annotate [OPTIONS]
 |--------|------|---------|-------------|
 | `--db` | TEXT | **required** | Path to database directory |
 | `--input` | TEXT | **required** | Input VCF file (plain or `.gz`) |
-| `--output` | TEXT | **required** | Output annotated VCF file |
+| `--output` | TEXT | **required** | Output annotated VCF file, other than the input. Compressed if it ends in `.vcf.gz`, BCF if in `.bcf` |
 | `--phenotype` | TEXT | None | Phenotype filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |
 | `--sex` | `male`\|`female`\|`both` | `both` | Restrict to specified sex |
 | `--tech` | TEXT | None | Technology filter. Repeatable; comma-separated or multiple flags. Use `^` prefix to exclude. |
-| `--threads` | INTEGER | all CPUs | Number of worker threads for parallel annotation |
+| `--threads` | INTEGER | all CPUs | Parallel workers. Each is a process that uses one thread, so this is the number of cores used |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |
 | `--min-pass` | INTEGER | `0` | Min PASS carriers per partially-covered tech for hom-ref to be assumed (0 = disabled) |
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries per partially-covered tech (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
+| `--ci` | flag | False | Add `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci). |
 | `--no-warn` | flag | False | Suppress warnings for unknown phenotypes, technologies, and chromosomes |
 
 The annotated VCF gains `AFQUERY_AC`, `AFQUERY_AN`, `AFQUERY_AF`, `AFQUERY_AC_REF`,
 `AFQUERY_N_HET`, `AFQUERY_N_HOM_ALT`, `AFQUERY_N_HEMI`, `AFQUERY_N_HOM_REF`,
-`AFQUERY_N_FAIL`, and `AFQUERY_N_NO_COVERAGE` INFO fields
+`AFQUERY_N_FAIL`, and `AFQUERY_N_NO_COVERAGE` INFO fields. With `--ci` it also gains
+`AFQUERY_AF_CI_LOW`, `AFQUERY_AF_CI_HIGH` and `AFQUERY_FAF95`
 (see [Annotate a VCF](../guides/annotate-vcf.md#added-info-fields)).
 
 ---
@@ -128,13 +133,14 @@ afquery dump [OPTIONS]
 | `--by-tech` | flag | False | Disaggregate output by technology (adds `AC_<tech>` columns) |
 | `--by-phenotype` | TEXT | None | Disaggregate by specific phenotype codes. Repeatable. |
 | `--all-groups` | flag | False | Disaggregate by all sexes × technologies × phenotypes (Cartesian product) |
-| `--threads` | INTEGER | all CPUs | Number of worker threads for parallel export |
+| `--threads` | INTEGER | all CPUs | Parallel workers. Each is a process that uses one thread, so this is the number of cores used |
 | `--all-variants` | flag | False | Include variants with AC=0 (covered but not observed). WARNING: may produce very large output. |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |
 | `--min-pass` | INTEGER | `0` | Min PASS carriers per partially-covered tech for hom-ref to be assumed (0 = disabled) |
 | `--min-observed` | INTEGER | `0` | Min any-VCF entries per partially-covered tech (0 = disabled) |
 | `--min-quality-evidence` | INTEGER | `0` | Min quality-passing carriers per partially-covered tech. Requires a database built with `--min-dp`, `--min-gq`, `--min-qual`, or `--min-covered`. (0 = disabled) |
 | `--fail-as-ref` | flag | False | Count samples with a failed call at the position (`N_FAIL`) as hom-ref in AN instead of leaving them out. See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md#counting-failed-calls-as-reference). |
+| `--exclude-no-coverage` | flag | False | Drop every sample, carriers included, of a technology that fails a coverage criterion at the position. Usually biases AF upwards. See [Excluding uncovered technologies](../advanced/coverage-evidence.md#excluding-uncovered-technologies). |
 
 CSV columns: `chrom,pos,ref,alt,AC,AN,AF,AC_REF,n_eligible,N_HET,N_HOM_ALT,N_HEMI,N_HOM_REF,N_FAIL,N_NO_COVERAGE`.
 Each disaggregation group adds the same columns from `AC` onwards, suffixed
@@ -180,22 +186,23 @@ Add samples, remove samples, update sample metadata, or compact the database.
 afquery update-db [OPTIONS]
 ```
 
-At least one of `--remove-samples`, `--add-samples`, `--compact`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact.
+At least one of `--remove-samples`, `--add-samples`, `--compact`, `--recover`, `--update-sample`, or `--update-samples-file` must be provided. Operations execute in order: remove → update-metadata → add → compact. Each one is applied completely or not at all. See [Interrupted Updates](../guides/update-database.md#interrupted-updates).
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `--db` | TEXT | **required** | Path to database directory |
 | `--remove-samples` | TEXT | None | Sample name(s) to remove. Repeatable; comma-separated or multiple flags. |
-| `--add-samples` | PATH | None | Manifest TSV of new samples to add. Repeatable for multiple manifests. |
+| `--add-samples` | PATH | None | Manifest TSV of new samples to add. Repeatable for multiple manifests. It may have a [`padding_bp`](../guides/update-database.md#padding-of-new-samples) column. |
 | `--compact` | flag | False | Remove dead bits from removed samples to reclaim disk space |
+| `--recover` | flag | False | Complete an update that was interrupted while its files were being put in place. Any other update does it too. |
 | `--update-sample` | TEXT | None | Sample name to update (single-sample metadata mode). Requires `--set-sex` and/or `--set-phenotype`. |
 | `--set-sex` | TEXT | None | New sex for `--update-sample`. Options: `male`, `female`. |
 | `--set-phenotype` | TEXT | None | New phenotype codes (comma-separated) for `--update-sample`. Replaces all current codes. |
 | `--update-samples-file` | PATH | None | TSV file for batch metadata update. Header: `sample_name`, `field`, `new_value`. Mutually exclusive with `--update-sample`. |
 | `--operator-note` | TEXT | None | Free-text note appended to each changelog entry for this metadata update. |
 | `--threads` | INTEGER | all CPUs | Number of worker threads for parallel processing |
-| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files |
-| `--bed-dir` | TEXT | None | Directory containing BED files for WES technologies |
+| `--tmp-dir` | TEXT | system temp | Temporary directory for intermediate files. Created if it does not exist. |
+| `--bed-dir` | TEXT | None | Directory with BED files for new technologies. A technology already in the database keeps its stored regions; a different BED only causes a warning. |
 | `--db-version` | TEXT | auto-increment | New version label after update |
 | `-v, --verbose` | flag | False | Verbose output with per-item progress |
 

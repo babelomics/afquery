@@ -9,7 +9,6 @@ from concurrent.futures.process import BrokenProcessPool
 
 import tqdm
 
-import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pyroaring import BitMap
@@ -55,7 +54,7 @@ def _filter_known_chroms(chroms: list[str], source: str) -> list[str]:
 def _get_chroms_from_file(parquet_path: str) -> list[str]:
     """SELECT DISTINCT chrom from a single consolidated Parquet file."""
     path = parquet_path.replace("'", "''")
-    con = duckdb.connect()
+    con = storage.connect()
     con.execute("SET enable_progress_bar=false")
     try:
         rows = con.execute(
@@ -78,15 +77,13 @@ def consolidate_temp_files(
     Uses DuckDB streaming COPY with PARTITION_BY to create chrom=X/ subdirectories.
     Returns path to consolidated directory (not a single file).
     """
-    effective_threads = threads if threads is not None else (os.cpu_count() or 1)
     glob_pattern = os.path.join(tmp_dir, "sample_*.parquet").replace("'", "''")
     out_dir = os.path.join(tmp_dir, "consolidated")
     os.makedirs(out_dir, exist_ok=True)
     out_dir_esc = out_dir.replace("'", "''")
 
-    con = duckdb.connect()
+    con = storage.connect(threads)
     con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute(f"SET threads={effective_threads}")
     con.execute("SET enable_progress_bar=false")
     con.execute(
         f"COPY (SELECT * FROM read_parquet('{glob_pattern}')) "
@@ -111,14 +108,14 @@ def _get_chroms_from_consolidated(path: str) -> list[str]:
         return _get_chroms_from_file(path)
 
 
-def get_chroms_in_temp_files(tmp_dir: str) -> list[str]:
+def get_chroms_in_temp_files(tmp_dir: str, threads: int | None = None) -> list[str]:
     """SELECT DISTINCT chrom from all sample_*.parquet in tmp_dir."""
     parquet_files = glob_module.glob(os.path.join(tmp_dir, "sample_*.parquet"))
     if not parquet_files:
         return []
 
     glob_pattern = os.path.join(tmp_dir, "sample_*.parquet").replace("'", "''")
-    con = duckdb.connect()
+    con = storage.connect(min(threads or storage.SCAN_THREADS, storage.SCAN_THREADS))
     con.execute("SET enable_progress_bar=false")
     try:
         rows = con.execute(
@@ -166,7 +163,7 @@ def _write_flat(
         filtered_bitmaps, quality_pass_bitmaps,
     )
     out_path = os.path.join(variants_dir, f"{chrom}.parquet")
-    tmp_path = out_path + ".tmp"
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
     pq.write_table(table, tmp_path, row_group_size=row_group_size)
     os.rename(tmp_path, out_path)
 
@@ -234,10 +231,9 @@ def _discover_bucket_ids(
     memory_limit: str = "2GB",
 ) -> list[int]:
     """Discover distinct bucket IDs (pos // BUCKET_SIZE) present in source."""
-    con = duckdb.connect()
+    con = storage.connect()
     if memory_limit:
         con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute("SET threads=1")
     con.execute("SET enable_progress_bar=false")
     try:
         sql = f"""
@@ -286,10 +282,9 @@ def _build_one_bucket_worker(
         if wes_tech_bitmaps_bytes else None
     )
 
-    con = duckdb.connect()
+    con = storage.connect()
     if memory_limit:
         con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute("SET threads=1")
     con.execute("SET preserve_insertion_order=false")
     con.execute("SET enable_progress_bar=false")
 
@@ -348,7 +343,7 @@ def _build_one_bucket_worker(
         return bucket_id, 0, time.monotonic() - t0
 
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    tmp_path = out_path + ".tmp"
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
     table = _make_table(
         positions, refs, alts,
         het_bitmaps, hom_bitmaps, fail_bitmaps,
@@ -416,10 +411,9 @@ def build_chromosome_parquet(
         return total_count
 
     # Flat: load entire chromosome, write single file
-    con = duckdb.connect()
+    con = storage.connect()
     if memory_limit:
         con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute("SET threads=1")
     con.execute("SET preserve_insertion_order=false")
     con.execute("SET enable_progress_bar=false")
 

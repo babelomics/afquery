@@ -27,8 +27,10 @@ At a multi-allelic site, eligible samples that carry only another ALT allele at
 the position fall in none of these categories for this allele, so the sum is
 lower than `n_eligible` by exactly that number of samples.
 
-Samples in `N_NO_COVERAGE` remain in `eligible` and contribute to `AN`, so
-AC/AN/AF stay conservative — the field never inflates allele frequencies. Two rules always hold:
+By default, samples in `N_NO_COVERAGE` remain in `eligible` and contribute to
+`AN`, so AC/AN/AF do not change. The exception is
+[`--exclude-no-coverage`](#excluding-uncovered-technologies), which removes
+them from AN and can raise AF. Without that flag, two rules always hold:
 
 - **Carriers are never reclassified.** A sample with a `het`, `hom`, or
   `fail` call at the position stays in its category. `N_NO_COVERAGE` only
@@ -154,6 +156,71 @@ Re-create with --min-dp / --min-gq to use --min-quality-evidence.
 
 ---
 
+## Excluding uncovered technologies
+
+`--exclude-no-coverage` (`query`, `annotate` and `dump`) changes what happens to a technology that fails a coverage criterion at a position. The criteria are `--min-pass`, `--min-observed`, `--min-quality-evidence` and the database's own `--min-covered`.
+
+By default only its non-carriers move to `N_NO_COVERAGE`, and they stay in AN. With the flag, **the whole technology is dropped at that position, carriers and failed calls included**, as if its BED did not cover it. AC, AN and `n_eligible` go down, and `N_NO_COVERAGE` is `0`. Technologies without a BED are never dropped.
+
+!!! warning "AF is usually biased upwards"
+    Whether a technology is kept depends on its own carriers. The dropped ones are mostly those with few or no carriers, so the remaining AF is usually too high, above all for rare variants and small technologies. The flag helps when a technology in fact covers nothing at the position and many carriers would be expected in it. Do not treat it as a conservative estimate. AFQuery emits an `AfqueryWarning` each time the flag is used.
+
+The example uses the eight samples of [Padding Capture Regions](../guides/manifest-format.md#padding-capture-regions). No `wes_v2` sample carries the variant:
+
+```bash
+afquery query --db ./db/ --locus chr1:1500 --min-pass 1
+afquery query --db ./db/ --locus chr1:1500 --min-pass 1 --exclude-no-coverage
+```
+
+```
+chr1:1500 A>G  AC=4  AN=16  AF=0.2500  AC_REF=12  n_eligible=8  N_HET=2  N_HOM_ALT=1  N_HEMI=0  N_HOM_REF=3  N_FAIL=0  N_NO_COVERAGE=2
+chr1:1500 A>G  AC=4  AN=12  AF=0.3333  AC_REF=8  n_eligible=6  N_HET=2  N_HOM_ALT=1  N_HEMI=0  N_HOM_REF=3  N_FAIL=0  N_NO_COVERAGE=0
+```
+
+If no eligible sample is left, `query` and `dump` omit the variant, and `annotate` writes `AFQUERY_AN=0`. A database built with `--min-covered` needs no other flag. With no active criterion the flag does nothing, and a warning says so.
+
+### Groups in `dump`
+
+In a disaggregated dump the query-time criteria are evaluated **within each group**, on its own carriers. A technology kept in the whole population can be dropped from a group, so the groups need not add up to the total.
+
+```bash
+afquery dump --db ./db/ --by-sex --min-pass 1 --exclude-no-coverage \
+  --chrom chr1 --start 1500 --end 1500
+```
+
+Selected columns of the output:
+
+| Columns | AC | AN | n_eligible |
+|---------|----|----|------------|
+| total | 4 | 12 | 6 |
+| `_female` | 4 | 6 | 3 |
+| `_male` | 0 | 2 | 1 |
+
+No male `wes_v1` sample carries the variant, so that technology is dropped from the male group. It is kept in the total thanks to the female carriers. Only the build-time `--min-covered` gives the same verdict in all groups.
+
+---
+
+## Which samples are counted
+
+The criteria do not count the same samples of a technology:
+
+| Criterion | Counts carriers among |
+|-----------|-----------------------|
+| `--min-pass`, `--min-observed`, `--min-quality-evidence` | the samples that are **eligible at the position**: selected by the filters and covered there |
+| `--min-covered` | **every sample** of the technology in the database |
+
+Without padding, every sample of a kit is covered at the same positions. Then the only difference is the filters: `--min-pass 2` can fail for `--sex male` and hold for the whole cohort, while `--min-covered` gives one verdict for all queries.
+
+Different [`padding_bp`](../guides/manifest-format.md#padding-capture-regions) values in one kit add a difference in the flanks, where only the samples with enough margin are eligible. Suppose a kit has 100 samples, 10 of them with `padding_bp=100`, and a position 50 bp outside its regions:
+
+- Only the 10 padded samples count in AN. The other 90 are not covered there, whatever the criteria.
+- `--min-pass 2` needs 2 PASS carriers **among those 10**. A threshold that is easy to meet inside the regions is much stricter in the flanks, so more samples move to `N_NO_COVERAGE`.
+- `--min-covered 2` also counts quality-passing carriers among the 90 unpadded samples. Callers often report variants outside the capture regions, so those calls can validate the position for the 10 padded samples, although the carriers themselves count in neither AC nor AN.
+
+In both cases one batch is evidence for another: the criteria are evaluated per technology, not per `padding_bp` value. If a batch should be judged on its own calls, register it under its own `tech_name`.
+
+---
+
 ## Choosing thresholds
 
 Three concrete profiles, ordered from cheapest to strictest:
@@ -185,6 +252,8 @@ Three concrete profiles, ordered from cheapest to strictest:
 3. samples whose tech failed `--min-quality-evidence`.
 
 Carriers are never included; the same sample is never counted twice.
+With `--exclude-no-coverage`, the technologies failing any of these criteria are
+[dropped entirely](#excluding-uncovered-technologies) instead.
 
 ---
 

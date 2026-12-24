@@ -64,7 +64,7 @@ afquery create-db ... --build-threads 8 --build-memory 4GB
 
 ### Ingest Phase
 
-The `--threads` option (distinct from `--build-threads`) controls VCF parsing parallelism. It uses `ProcessPoolExecutor` with one process per sample. Set to the number of I/O-bound cores available:
+The `--threads` option (distinct from `--build-threads`) controls VCF parsing parallelism. It uses `ProcessPoolExecutor`, each process reading one sample at a time. Set to the number of I/O-bound cores available. It also limits the later phases: the build never runs more than `--threads` workers, whatever `--build-threads` says.
 
 ```bash
 afquery create-db ... --threads 32 --build-threads 16 --build-memory 4GB
@@ -119,6 +119,8 @@ Query performance for a typical 50K-sample cohort (see [Benchmarking](benchmarki
 
 AFQuery opens a **fresh DuckDB connection per query call** and closes it before return. This is intentional for thread safety — connections are not reused. If you are calling `db.query()` in a tight loop, the per-connection overhead (~5 ms) may become significant.
 
+A point query uses one DuckDB thread. Region and batch queries, which may read many files, use up to 8.
+
 For high-throughput batch workloads, use `db.query_batch()` or `db.query_region()` to amortize connection overhead over many variants.
 
 ### Cold vs Warm Queries
@@ -137,7 +139,7 @@ db.query_region("chr1", start=1, end=250_000_000)
 
 ### Thread Scaling
 
-`afquery annotate` parallelizes variant annotation across `--threads` workers. Scaling is near-linear up to the number of available cores:
+`afquery annotate` parallelizes variant annotation across `--threads` workers, each a process with a single thread. Scaling is near-linear up to the number of available cores:
 
 ```bash
 # 4-core machine

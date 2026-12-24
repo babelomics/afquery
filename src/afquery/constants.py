@@ -23,6 +23,14 @@ VALID_GENOME_BUILDS = frozenset(["GRCh37", "GRCh38"])
 VALID_SEX = frozenset(["male", "female"])
 
 
+def normalize_allele(allele: str) -> str:
+    """Allele in upper case, since case has no meaning in VCF bases (``c`` is ``C``).
+
+    Symbolic alleles and breakends name something else and are left as they are.
+    """
+    return allele if any(c in allele for c in "<[]") else allele.upper()
+
+
 def normalize_chrom(chrom: str) -> str:
     """Normalize chromosome name to 'chr'-prefixed canonical form.
 

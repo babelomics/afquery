@@ -1,5 +1,8 @@
 import os
+import warnings
 from dataclasses import dataclass, field
+
+from ..models import AfqueryWarning
 
 
 @dataclass
@@ -9,6 +12,7 @@ class ParsedSample:
     tech_name: str
     vcf_path: str          # absolute path
     phenotype_codes: list[str]
+    padding_bp: int = 0
 
 
 @dataclass
@@ -21,13 +25,42 @@ class ManifestError(ValueError):
     pass
 
 
+# Longer than any human chromosome, so a larger value can only be a mistake
+MAX_PADDING_BP = 250_000_000
+
+
+def _parse_padding(raw: str, line_num: int) -> int:
+    """Parse one padding_bp cell; empty means 0."""
+    raw = raw.strip()
+    if not raw:
+        return 0
+    if not (raw.isascii() and raw.isdigit()):
+        raise ManifestError(
+            f"Line {line_num}: invalid padding_bp '{raw}', must be an integer >= 0"
+        )
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_PADDING_BP)) or int(digits) > MAX_PADDING_BP:
+        raise ManifestError(
+            f"Line {line_num}: padding_bp '{raw}' exceeds the maximum of {MAX_PADDING_BP}"
+        )
+    return int(digits)
+
+
 def parse_manifest(
     manifest_path: str,
     bed_dir: str | None = None,
 ) -> tuple[list[ParsedSample], list[ParsedTechnology]]:
+    """Parse and validate a manifest TSV.
+
+    The optional ``padding_bp`` column extends the capture regions of the technology
+    by that many bases on each side, for that sample only. It is an integer >= 0, an
+    empty cell means 0, and WGS samples admit only 0.
+    """
     manifest_dir = os.path.dirname(os.path.abspath(manifest_path))
 
-    with open(manifest_path) as f:
+    # utf-8-sig drops the byte order mark that spreadsheets write. Kept, it would become
+    # part of the first column name.
+    with open(manifest_path, encoding="utf-8-sig") as f:
         lines = f.read().splitlines()
 
     if not lines:
@@ -38,6 +71,22 @@ def parse_manifest(
     missing = required_cols - set(header)
     if missing:
         raise ManifestError(f"Missing required columns: {', '.join(sorted(missing))}")
+
+    # Unknown columns are ignored, so a near miss would silently disable the padding
+    padding_cols = [col for col in header if col.strip().lower() == "padding_bp"]
+    if padding_cols not in ([], ["padding_bp"]):
+        raise ManifestError(
+            "The optional padding column must appear once, named exactly 'padding_bp' "
+            f"(found: {', '.join(repr(col) for col in padding_cols)})"
+        )
+
+    for col in header:
+        if col != "padding_bp" and "pad" in col.lower():
+            warnings.warn(
+                f"Manifest column {col!r} is not recognised and is ignored. The column for "
+                "sample padding is named 'padding_bp'.",
+                AfqueryWarning, stacklevel=2,
+            )
 
     col_idx = {col: i for i, col in enumerate(header)}
 
@@ -97,12 +146,24 @@ def parse_manifest(
             tech_map[tech_name] = ParsedTechnology(tech_name=tech_name, bed_path=bed_path)
             tech_order.append(tech_name)
 
+        padding_bp = 0
+        if padding_cols:
+            # Editors drop trailing tabs, so an empty last cell may be missing altogether
+            idx = col_idx["padding_bp"]
+            padding_bp = _parse_padding(parts[idx] if idx < len(parts) else "", line_num)
+            if padding_bp > 0 and tech_map[tech_name].bed_path is None:
+                raise ManifestError(
+                    f"Line {line_num}: padding_bp {padding_bp} is not valid for "
+                    f"'{tech_name}', which has no capture regions; leave it empty or use 0"
+                )
+
         samples.append(ParsedSample(
             sample_name=sample_name,
             sex=sex,
             tech_name=tech_name,
             vcf_path=vcf_path,
             phenotype_codes=phenotype_codes,
+            padding_bp=padding_bp,
         ))
 
     technologies = [tech_map[name] for name in tech_order]

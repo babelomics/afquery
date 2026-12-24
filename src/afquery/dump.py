@@ -1,11 +1,10 @@
 import csv
+import io
 import itertools
 import logging
 import os
 import sys
 from pathlib import Path
-
-import duckdb
 
 from . import storage
 from .bitmaps import deserialize
@@ -145,6 +144,7 @@ def _build_groups(engine, base_sf, by_sex, by_tech, by_phenotype, all_groups):
             min_observed=base_sf.min_observed,
             min_quality_evidence=base_sf.min_quality_evidence,
             fail_as_ref=base_sf.fail_as_ref,
+            exclude_no_coverage=base_sf.exclude_no_coverage,
         )
         groups.append((label, sf))
 
@@ -171,7 +171,7 @@ def _discover_flat_buckets(flat_path, pos_start, pos_end):
         f" {where_clause}"
         f" ORDER BY 1"
     )
-    con = duckdb.connect()
+    con = storage.connect()
     rows = con.execute(sql, params).fetchall()
     con.close()
     return [int(r[0]) for r in rows]
@@ -224,7 +224,7 @@ def _dump_bucket_worker(
         f" {where_clause}"
     )
 
-    con = duckdb.connect()
+    con = storage.connect()
     rows = con.execute(sql, params).fetchall()
     con.close()
 
@@ -234,12 +234,28 @@ def _dump_bucket_worker(
     base_bm = engine._build_sample_bitmap(base_sf)
     group_bms = [(label, engine._build_sample_bitmap(sf)) for label, sf in groups]
 
-    # Position-level caches (eligible/AN computed once per position per bitmap)
-    pos_cache: dict[int, tuple] = {}
-    group_pos_cache: dict[tuple, tuple] = {}
-
     unpacked = [engine._unpack_bitmaps(row[3:]) for row in rows]
     sites = engine._site_evidence_by_pos([row[0] for row in rows], unpacked)
+    stored: dict[int, list[tuple]] = {}
+    for row, bitmaps in zip(rows, unpacked):
+        stored.setdefault(row[0], []).append(bitmaps)
+
+    def eligible_at(pos, sample_bm, sf):
+        """Eligible samples of one population (the base or a group).
+
+        Under exclude_no_coverage each population is judged on its own carriers.
+        """
+        eligible = engine._compute_eligible(chrom, pos, sample_bm)
+        if eligible and sf.exclude_no_coverage:
+            eligible = engine._drop_uncovered_techs(
+                eligible, stored[pos],
+                sf.min_pass, sf.min_observed, sf.min_quality_evidence,
+            )
+        return eligible
+
+    # Position-level caches (eligible computed once per position per bitmap)
+    pos_cache: dict[int, tuple] = {}
+    group_pos_cache: dict[tuple, tuple] = {}
 
     result_rows = []
     for row, bitmaps in zip(rows, unpacked):
@@ -247,7 +263,7 @@ def _dump_bucket_worker(
 
         # Base eligible set; a position with no eligible sample is skipped
         if pos not in pos_cache:
-            pos_cache[pos] = engine._compute_eligible(chrom, pos, base_bm)
+            pos_cache[pos] = eligible_at(pos, base_bm, base_sf)
         eligible = pos_cache[pos]
 
         if not eligible:
@@ -270,7 +286,7 @@ def _dump_bucket_worker(
             g_sf = groups[g_idx][1]
             cache_key = (g_idx, pos)
             if cache_key not in group_pos_cache:
-                group_pos_cache[cache_key] = engine._compute_eligible(chrom, pos, g_bm)
+                group_pos_cache[cache_key] = eligible_at(pos, g_bm, g_sf)
             g_eligible = group_pos_cache[cache_key]
 
             g = engine._variant_stats(
@@ -287,6 +303,21 @@ def _dump_bucket_worker(
     return sorted(result_rows, key=lambda r: (r["pos"], r["alt"]))
 
 
+def _dump_bucket_csv(fieldnames, *args):
+    """Rows of one bucket as CSV text, and how many there are.
+
+    ``args`` are those of _dump_bucket_worker. The text is built in the worker
+    so that the main process only has to write it, in genomic order.
+    """
+    rows = _dump_bucket_worker(*args)
+    buf = io.StringIO()
+    # None is written as an empty cell
+    csv.writer(buf, lineterminator="\n").writerows(
+        [row[f] for f in fieldnames] for row in rows
+    )
+    return buf.getvalue(), len(rows)
+
+
 def dump_database(
     engine,
     output,
@@ -299,6 +330,13 @@ def dump_database(
     include_ac_zero: bool = False,
 ) -> dict:
     """Export variants to CSV.
+
+    The coverage criteria (min_pass, min_observed, min_quality_evidence) are
+    evaluated separately in the whole population and in each group, on the
+    carriers of its own eligible samples. With exclude_no_coverage, a technology
+    can therefore stay in the whole population and be dropped from the groups
+    its carriers are split into, and the groups do not add up to the total.
+    Only the build-time --min-covered gives the same verdict in all of them.
 
     Args:
         engine: QueryEngine instance
@@ -322,6 +360,8 @@ def dump_database(
 
     # Validate the header before any work, since a column collision is a usage error
     fieldnames = dump_columns([label for label, _ in groups])
+
+    engine._warn_exclude_no_coverage(base_sf)
 
     db_path = str(engine._db)
     variants_dir = engine._db / "variants"
@@ -374,12 +414,12 @@ def dump_database(
     )
 
     # Collect results in work-unit order (preserves genomic order)
-    unit_results: dict[int, list[dict]] = {}
+    unit_results: dict[int, tuple[str, int]] = {}
 
     if effective == 1:
         for idx, (chrom, bid) in enumerate(work_units):
-            unit_results[idx] = _dump_bucket_worker(
-                db_path, chrom, bid, base_sf, groups, pos_start, pos_end,
+            unit_results[idx] = _dump_bucket_csv(
+                fieldnames, db_path, chrom, bid, base_sf, groups, pos_start, pos_end,
                 include_ac_zero,
             )
             logger.debug("  [dump] %s/bucket_%d: done", chrom, bid)
@@ -387,8 +427,8 @@ def dump_database(
         with ProcessPoolExecutor(max_workers=effective) as executor:
             futures = {
                 executor.submit(
-                    _dump_bucket_worker,
-                    db_path, chrom, bid, base_sf, groups,
+                    _dump_bucket_csv,
+                    fieldnames, db_path, chrom, bid, base_sf, groups,
                     pos_start, pos_end, include_ac_zero,
                 ): idx
                 for idx, (chrom, bid) in enumerate(work_units)
@@ -410,25 +450,16 @@ def dump_database(
         close_output = True
 
     try:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore",
-                                lineterminator="\n")
-        writer.writeheader()
+        csv.writer(fh, lineterminator="\n").writerow(fieldnames)
 
         n_rows = 0
         n_chroms_written = set()
         for idx in range(len(work_units)):
-            rows = unit_results.get(idx, [])
-            chrom, _ = work_units[idx]
-            for row in rows:
-                # Convert None → "" for CSV
-                csv_row = {
-                    k: ("" if v is None else v)
-                    for k, v in row.items()
-                    if k in fieldnames
-                }
-                writer.writerow(csv_row)
-                n_rows += 1
-                n_chroms_written.add(chrom)
+            text, n = unit_results.pop(idx)
+            fh.write(text)
+            n_rows += n
+            if n:
+                n_chroms_written.add(work_units[idx][0])
     finally:
         if close_output:
             fh.close()

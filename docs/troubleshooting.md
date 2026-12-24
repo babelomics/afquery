@@ -81,6 +81,16 @@ AFQuery requires DuckDB to use Parquet for all temporary files. Arrow IPC is not
 
 ---
 
+## "An update of ... is being applied or was interrupted"
+
+**Symptom:** Every command that reads the database fails with this message.
+
+**Cause:** An `update-db` was stopped while it was putting its files in place. Until that ends, the files on disk belong to two different versions of the database.
+
+**Fix:** If no `update-db` is running, complete it with `afquery update-db --db ./db/ --recover`. See [Interrupted Updates](guides/update-database.md#interrupted-updates).
+
+---
+
 ## Compact Takes a Long Time
 
 **Symptom:** `afquery update-db --compact` runs for many minutes or hours.
@@ -113,10 +123,12 @@ afquery info --db ./db/ --samples | grep SAMP
 
 | Error | Fix |
 |-------|-----|
-| `Missing Parquet for chromosome chr3` | Re-run `create-db` or investigate incomplete build |
+| `Missing Parquet for chromosome chr3` | Rebuild with `create-db --force` or investigate incomplete build |
 | `Manifest mismatch: expected N samples, found M` | Database may be partially updated; re-run `update-db` |
 | `Capture file missing for wes_v1` | BED file was not provided at build time; rebuild with `--bed-dir` |
-| `chr1: both variants/chr1/ ... and variants/chr1.parquet exist` | Samples added by a pre-0.4.1 `update-db` are invisible to queries; rebuild the database with `create-db` from the full manifest |
+| `chr1: both variants/chr1/ ... and variants/chr1.parquet exist` | Samples added by a pre-0.4.1 `update-db` are invisible to queries; rebuild the database with `create-db --force` from the full manifest |
+| `The Parquet files hold calls of N sample(s) that are not in the database` | An update with 0.8.0 or earlier was interrupted. Run `afquery update-db --db ./db/ --compact` before adding samples |
+| `N sample(s) have no calls at all` (warning) | Expected if their VCFs are empty. Otherwise a removal with 0.8.0 or earlier was interrupted: remove those samples again, and add them back if you want to keep them |
 
 ---
 
@@ -139,6 +151,46 @@ afquery check --db ./db/
 ```
 
 Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED files if necessary.
+
+---
+
+## Can't get attribute 'SamplePaddedCaptureIndex'
+
+**Cause:** The database has samples with [`padding_bp`](guides/manifest-format.md#padding-capture-regions) above 0, and the installed afquery is 0.8.0 or earlier.
+
+**Fix:** Upgrade to 0.9.0 or later. Do not update that database with an older release.
+
+---
+
+## Capture regions "are empty", or `ParserError`, with a BED that has regions
+
+**Cause:** Before 0.9.0, a BED starting with comments (`#`), `browser` or `track` lines, as Agilent files do, was read as empty or stopped the build.
+
+**Fix:** Rebuild the database with 0.9.0 or later, or remove those lines first.
+
+---
+
+## AC higher than AN, or negative AC_REF
+
+**Cause:** Before 0.9.0, a VCF that repeated a variant with different genotypes (`0/1` and `1/1`) added up both.
+
+**Fix:** Rebuild the database with 0.9.0 or later. The call is then recorded as failed (`N_FAIL`), with a warning.
+
+---
+
+## N_FAIL at a position whose calls are all PASS
+
+**Cause:** The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also `0/0` and `0/1`, which used to count as a carrier). The build log names the samples and positions.
+
+**Fix:** Keep the right record in the VCF and rebuild the database. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
+
+---
+
+## Carriers missing at records with `*`, `<*>` or `<NON_REF>`
+
+**Cause:** Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. `A` to `C,*`) was skipped entirely. So was one with `SVTYPE` and any other ALT next to the SNV.
+
+**Fix:** Rebuild the database with 0.9.0 or later, or [normalize](getting-started/preprocessing.md) the VCFs first.
 
 ---
 

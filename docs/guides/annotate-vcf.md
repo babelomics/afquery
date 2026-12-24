@@ -28,8 +28,19 @@ afquery annotate \
 | `AFQUERY_N_HOM_ALT` | Integer | A (per ALT) | Homozygous alt sample count (diploid genotypes); on chrM, every carrier |
 | `AFQUERY_N_HEMI` | Integer | A (per ALT) | Hemizygous carrier count: males carrying the allele on chrX outside the PARs or on chrY. `0` on autosomes, chrX PARs and chrM |
 | `AFQUERY_N_HOM_REF` | Integer | A (per ALT) | Count of samples carrying only the reference allele (homozygous, or hemizygous where haploid), excluding carriers of other ALT alleles at the position (including alleles stored in the database but absent from the input record) |
-| `AFQUERY_N_FAIL` | Integer | 1 (per site) | Eligible samples with a failed call (FILTER≠PASS, or a genotype inconsistent with the sample's ploidy) for any ALT allele at the position, each counted once. Excluded from AC and AN. Mutually exclusive with N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF. |
+| `AFQUERY_N_FAIL` | Integer | 1 (per site) | Eligible samples with a failed call (FILTER≠PASS, a genotype inconsistent with the sample's ploidy, or a variant repeated with different genotypes) for any ALT allele at the position, each counted once. Excluded from AC and AN. Mutually exclusive with N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF. |
 | `AFQUERY_N_NO_COVERAGE` | Integer | A (per ALT) | Eligible samples whose tech lacks coverage evidence at this position. Excluded from `N_HOM_REF`; still counted in AN. Always `0` unless a coverage-evidence filter is active. See [Coverage Evidence](../advanced/coverage-evidence.md). |
+
+With `--ci`, three more Float fields are added, one value per ALT:
+
+- `AFQUERY_AF_CI_LOW` and `AFQUERY_AF_CI_HIGH`: 95 % Clopper-Pearson interval of `AFQUERY_AF`.
+- `AFQUERY_FAF95`: filtering allele frequency at 95 % confidence, `0` if `AFQUERY_AC` ≤ 1.
+
+They are `.` when `AFQUERY_AN=0`. See [Confidence Intervals](../getting-started/understanding-output.md#confidence-intervals-ci).
+
+With `--exclude-no-coverage`, technologies that fail a coverage criterion are [left out of every field](../advanced/coverage-evidence.md#excluding-uncovered-technologies), which usually biases AF upwards.
+
+If the input already has `AFQUERY_*` fields, they are removed along with their header lines, so the output only holds values from the last run. To keep two annotations (e.g. two cohorts), rename the fields of the first with `bcftools annotate --rename-annots` before running the second.
 
 !!! note "Multi-allelic sites"
     Number=A fields have one value per ALT allele (comma-separated for multi-allelic sites). Number=1 fields are shared across all ALT alleles at the same position.
@@ -68,7 +79,7 @@ afquery annotate \
   --threads 8
 ```
 
-For large VCFs (100K+ variants), set `--threads` to the number of available cores.
+For large VCFs (100K+ variants), set `--threads` to the number of available cores. Each worker is a process that uses one thread, so `--threads 8` never uses more than 8 cores. Without the option there is one worker per core of the machine: on a shared machine or in a cluster job, always set it to the cores you were given. There is at most one worker per chromosome and 1-Mbp bucket with variants in the VCF.
 
 ---
 

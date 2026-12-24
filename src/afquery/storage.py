@@ -28,10 +28,80 @@ import os
 from pathlib import Path
 from typing import Iterator
 
+import duckdb
+
 BUCKET_SIZE = 1_000_000
 
 PARTITIONED = "partitioned"
 FLAT = "flat"
+
+# Threads of a query that may read many files (region, batch). Measured with up to
+# 10,000 samples, more than this gain nothing.
+SCAN_THREADS = min(8, os.cpu_count() or 1)
+
+
+def connect(threads: int | None = 1, **config) -> duckdb.DuckDBPyConnection:
+    """In-memory DuckDB connection with `threads` threads, or one per core if None.
+
+    The number goes in when connecting because DuckDB starts one thread per core
+    as it opens, which a later ``SET threads`` does not avoid. One is enough to read
+    a single position, and is all that annotate, dump and the build may use in each
+    of their processes for their thread options to limit the total.
+    """
+    if threads is not None:
+        config["threads"] = threads
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        # DuckDB 2 also starts 256 threads for asynchronous reads, whatever `threads`
+        # says. Starting them takes longer than reading a position.
+        config.setdefault("async_threads", 0)
+    return duckdb.connect(config=config)
+
+
+# Directories of an update in progress, see preprocess/transaction.py
+STAGING_DIR = ".update_staging"
+READY_DIR = ".update_ready"
+
+
+class InterruptedUpdateError(RuntimeError):
+    """The database cannot be read because an update of it has not finished."""
+
+
+class UpdateError(RuntimeError):
+    """A change of the database that could not be made."""
+
+
+def update_pending(db_dir: Path | str) -> bool:
+    """True while the files of a committed update are being put in place."""
+    return os.path.exists(os.path.join(db_dir, READY_DIR))
+
+
+def recovery_hint(db_dir: Path | str) -> str:
+    return f"Run 'afquery update-db --db {db_dir} --recover' to complete it."
+
+
+def check_readable(db_dir: Path | str) -> None:
+    """Raise InterruptedUpdateError if an update is half applied."""
+    if update_pending(db_dir):
+        raise InterruptedUpdateError(
+            f"An update of {db_dir} is being applied or was interrupted, and queries "
+            "would mix old and new data. If no update is running, "
+            + recovery_hint(db_dir).replace("Run", "run", 1)
+        )
+
+
+def file_state(db_dir: Path | str) -> tuple:
+    """Identity of the files that every change of a database replaces or rewrites.
+
+    It costs two calls to stat. manifest.json is missing while an update is applied.
+    """
+    state = []
+    for name in ("manifest.json", "metadata.sqlite"):
+        try:
+            st = os.stat(os.path.join(db_dir, name))
+            state.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            state.append(None)
+    return tuple(state)
 
 
 def bucket_id(pos: int) -> int:
@@ -170,8 +240,3 @@ def iter_variant_parquets(variants_dir: Path | str) -> Iterator[Path]:
     yield from sorted(variants_dir.glob("*.parquet"))
     for chrom_dir in sorted(p for p in variants_dir.iterdir() if p.is_dir()):
         yield from sorted(chrom_dir.glob("bucket_*.parquet"))
-
-
-def ensure_parent(path: Path | str) -> None:
-    """Create the directory holding `path`, including a per-chromosome bucket directory."""
-    os.makedirs(os.path.dirname(str(path)), exist_ok=True)

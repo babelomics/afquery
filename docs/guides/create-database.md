@@ -25,6 +25,9 @@ afquery create-db \
 
 ---
 
+!!! tip "Capture margins"
+    To count calls in the flanks of a capture kit, give each sample a margin in the optional [`padding_bp`](manifest-format.md#padding-capture-regions) manifest column.
+
 ## What Happens
 
 1. **Ingest phase** — Each VCF is parsed with cyvcf2. Genotypes and quality fields are written to a temporary per-sample Parquet file, one row per variant per sample.
@@ -70,7 +73,7 @@ afquery create-db \
 |--------|---------|----------------|
 | `--build-threads` | all CPUs | Set to `min(cpu_count, available_RAM_GB / 2)` |
 | `--build-memory` | `2GB` | Increase for dense WGS regions or large cohorts |
-| `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) |
+| `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) and caps `--build-threads` |
 
 The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 32` and `--build-memory 4GB`, peak RAM usage is approximately `32 × 4 = 128 GB`.
 
@@ -80,14 +83,16 @@ The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 
 
 If `create-db` is interrupted, it resumes automatically from where it left off. Individual bucket Parquet files that were already written are skipped.
 
-To force a complete restart:
+Run it again with the same manifest, options and `--tmp-dir`. A VCF that failed to load may be corrected before resuming. If the samples, the options or a VCF that was already read have changed, `create-db` stops with an error, because the new and old results cannot be mixed.
+
+`create-db` also stops if `--output-dir` already holds a finished database. To replace it, or to restart an interrupted run from scratch:
 
 ```bash
 afquery create-db --manifest manifest.tsv --output-dir ./db/ --genome-build GRCh38 --force
 ```
 
 !!! warning
-    `--force` deletes all existing output in `--output-dir`. Use with caution.
+    `--force` deletes the existing database in `--output-dir`. Use with caution.
 
 ---
 

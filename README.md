@@ -42,9 +42,10 @@ AFQuery solves this with per-position, per-technology capture-aware AN, ploidy-a
 ## Features
 
 - **Constant-time subcohort queries** — bitmap intersections at query time; no per-query VCF re-scan.
-- **Capture-aware AN** — per-position eligibility from each technology's BED, eliminating systematic AF bias when mixing WGS / WES / panels and kit versions.
+- **Capture-aware AN** — per-position eligibility from each technology's BED, eliminating systematic AF bias when mixing WGS / WES / panels and kit versions. An optional per-sample `padding_bp` counts the flanks of the capture targets.
 - **Ploidy-aware sex chromosomes** — correct AN on chrX PAR / non-PAR, chrY, chrM, by sample sex.
 - **Coverage evidence model** — `N_NO_COVERAGE` separates trusted hom-ref from samples lacking sufficient evidence; query-time gates (`--min-pass`, `--min-observed`, `--min-quality-evidence`) keep AF conservative.
+- **Confidence bounds** — `--ci` adds the 95 % Clopper-Pearson interval of AF and FAF95.
 - **ACMG-compatible AC/AN/AF** — per-standard definitions, exposed as both query output and VCF INFO fields.
 - **Flexible metadata filtering** — arbitrary phenotype labels (ICD-10, HPO, OMIM, custom tags), inclusion or exclusion (`^` prefix), combined with sex and technology.
 - **Parallel VCF annotation** — multi-threaded; adds `AFQUERY_AC/AN/AF/AC_REF/N_HET/N_HOM_ALT/N_HEMI/N_HOM_REF/N_FAIL/N_NO_COVERAGE` INFO fields.
@@ -160,7 +161,7 @@ Every query and annotated VCF reports:
 | `N_HOM_ALT` | Homozygous-alt PASS carriers (diploid); every carrier on chrM |
 | `N_HEMI` | Hemizygous PASS carriers: males on chrX outside the PARs and on chrY |
 | `N_HOM_REF` | Samples trusted as homozygous reference (hemizygous for REF where haploid) |
-| `N_FAIL` | Samples with a failed call (FILTER ≠ PASS, or a genotype inconsistent with ploidy) at the position (excluded from AC/AN) |
+| `N_FAIL` | Samples with a failed call (FILTER ≠ PASS, a genotype inconsistent with ploidy, or a variant repeated with different genotypes) at the position (excluded from AC/AN) |
 | `N_NO_COVERAGE` | Non-carriers on a partially-covered tech without sufficient evidence to call hom-ref |
 
 VCF INFO field names use the `AFQUERY_` prefix (e.g. `AFQUERY_AF`, `AFQUERY_N_NO_COVERAGE`). `query` and `dump` also report `n_eligible`, the number of samples that can be genotyped at the position.

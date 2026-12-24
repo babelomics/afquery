@@ -28,7 +28,7 @@ REF="$3"
 THREADS="${4:-4}"
 
 # -----------------------------
-# bcftools version (< 1.20 refuses to combine -m and -d in bcftools norm)
+# bcftools version (older ones are not tested)
 # -----------------------------
 MIN_BCFTOOLS="1.20"
 BCFTOOLS_VERSION=$(bcftools --version | head -n1 | awk '{print $2}')
@@ -75,6 +75,10 @@ TARGETS="${TARGETS%,}"
 
 # -----------------------------
 # Normalize VCF
+#
+# Repeated records are left to AFQuery. Dropping them here (-d) would keep the first
+# one, which can be the 0/0 that splitting leaves for an allele the sample does not
+# carry, and lose a carrier.
 # -----------------------------
 bcftools annotate \
     -x INFO,^FORMAT/GT,^FORMAT/DP,^FORMAT/GQ \
@@ -83,16 +87,15 @@ bcftools annotate \
     "${VCF}" | \
 bcftools norm \
     -m -both \
-    -d exact \
     -f "${REF}" \
     --check-ref ws \
     --targets "${TARGETS}" | \
 bcftools +setGT -- \
     -n . \
-    -i 'FILTER!="PASS"' \
+    -i 'FILTER!="PASS" && FILTER!="."' \
     -t q | \
 bcftools view \
-    -e 'GT="0" || GT="0/0"' \
+    -e 'GT="ref"' \
     --threads "${THREADS}" \
     -Oz \
     -o "${OUT}"

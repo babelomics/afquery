@@ -9,7 +9,7 @@ import tqdm
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..constants import MITO_CHROM, normalize_chrom
+from ..constants import MITO_CHROM, normalize_allele, normalize_chrom
 from ..models import Sample
 from ..ploidy import sample_ploidy
 
@@ -27,6 +27,10 @@ INGEST_SCHEMA = pa.schema([
     ("gq",          pa.int32()),    # FORMAT/GQ — None when absent
     ("qual",        pa.float32()),  # VCF QUAL — None when '.'
 ])
+
+# ALT values that stand for "some other allele": an overlapping deletion, or any
+# allele not listed (gVCF)
+_PLACEHOLDER_ALTS = frozenset({"*", "<*>", "<NON_REF>"})
 
 
 class IngestError(RuntimeError):
@@ -60,37 +64,66 @@ def _read_format_int(variant, field: str) -> int | None:
     return v_int
 
 
-def _exceeds_ploidy(
+def _is_inconsistent(
     refs: list[str],
     alts: list[str],
     gt_acs: list[int],
     hets: list[bool],
+    not_carried: set[tuple[str, str]],
     ploidy: int,
     chrom: str,
 ) -> bool:
-    """True if one sample's calls at a position carry more alleles than it has.
+    """True if one sample's calls at a position give it no single usable genotype.
+
+    Either they carry more alleles than it has, or a repeated record disagrees.
 
     A diploid sample carries two copies at most. A haploid one carries a single
     allele, so on chrX outside the PARs and on chrY a call naming two different
     alleles cannot be read as a haploid genotype: neither two ALT alleles (1/2)
     nor REF and ALT (0/1, a heterozygous call in a male). A homozygous call
-    (1/1) names one allele and is read as haploid. chrM is haploid too, but there
+    (1/1) names one allele and is read as haploid, but not one of three copies or
+    more, which no caller writes for a haploid or diploid sample. chrM is haploid too, but there
     a 0/1 call is heteroplasmy, a mix of mtDNA copies, and only two ALT alleles
     are inconsistent. ``hets`` flags the records whose GT names two different
-    alleles. Alleles are told apart by REF and ALT, and a repeated record counts
-    once.
+    alleles. Alleles are told apart by REF and ALT.
+
+    A repeated record counts once if it agrees; if not, there is no telling which is
+    right. In a diploid sample the copies of the allele must match (0/0, 0/1 and 1/1
+    all differ), and in a haploid one whether it is carried. ``not_carried`` holds
+    the alleles that some record lists and its complete genotype does not carry.
+    Records of different ALTs never disagree, as in a split 1/2.
     """
     copies: dict[tuple[str, str], int] = {}
+    disagree = False
     for ref, alt, ac in zip(refs, alts, gt_acs):
         if ac > 0:
-            copies[(ref, alt)] = max(ac, copies.get((ref, alt), 0))
+            disagree |= copies.setdefault((ref, alt), ac) != ac
+    if ploidy in (1, 2) and not not_carried.isdisjoint(copies):
+        return True
     if ploidy == 1:
         if chrom != MITO_CHROM and any(hets):
             return True
-        return len(copies) > 1
+        return len(copies) > 1 or max(gt_acs, default=0) > 2
     if ploidy == 2:
-        return sum(copies.values()) > 2
+        return disagree or sum(copies.values()) > 2
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
+
+
+def _usable_alts(variant) -> list[tuple[int, str]]:
+    """Alleles of a record to ingest, as (allele number in GT, ALT).
+
+    Placeholder alleles name no variant and are skipped. cyvcf2 types a record as a
+    whole, and one of them next to an SNV (A>C,*) makes it neither SNP nor indel, so
+    there each ALT is judged on its own. The same goes for records with SVTYPE, which
+    cyvcf2 never types as indels: their SNVs are kept, and the rest are skipped.
+    """
+    alts = [(i, normalize_allele(alt)) for i, alt in enumerate(variant.ALT, 1)
+            if alt not in _PLACEHOLDER_ALTS]
+    if variant.is_snp or variant.is_indel:
+        return alts
+    if variant.is_sv:
+        return [(i, alt) for i, alt in alts if len(variant.REF) == 1 and alt in ("A", "C", "G", "T")]
+    return [(i, alt) for i, alt in alts if set(alt) <= set("ACGT")]
 
 
 def ingest_sample(
@@ -99,8 +132,9 @@ def ingest_sample(
     """Parse one VCF, write Parquet file.
 
     A position where the sample's calls carry more alleles than its ploidy
-    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male) has no usable
-    genotype: all its calls there are recorded as failed.
+    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male), or a repeated
+    record has different genotypes, has no usable genotype: all its calls there are
+    recorded as failed.
 
     Returns (output_path, elapsed_seconds, positions recorded as failed for
     that reason, as "chrom:pos").
@@ -123,6 +157,9 @@ def ingest_sample(
     # Per record: does the GT name two different alleles? Read by the ploidy
     # check only, not stored.
     hets: list[bool] = []
+    # Alleles of the current position with no copies in a complete genotype. A
+    # hom-ref call has no row, and is only read to check repeated records.
+    not_carried: set[tuple[str, str]] = set()
     inconsistent: list[str] = []
 
     # Rows of the current position, which are contiguous in a sorted VCF
@@ -133,9 +170,9 @@ def ingest_sample(
         if site is None:
             return
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
-        if _exceeds_ploidy(
+        if _is_inconsistent(
             refs[site_start:], alts[site_start:], gt_acs[site_start:],
-            hets[site_start:], ploidy, site[0],
+            hets[site_start:], not_carried, ploidy, site[0],
         ):
             for i in range(site_start, len(filter_passes)):
                 filter_passes[i] = False
@@ -143,19 +180,22 @@ def ingest_sample(
 
     vcf = cyvcf2.VCF(vcf_path)
     for variant in vcf:
-        if not (variant.is_snp or variant.is_indel):
+        usable = _usable_alts(variant)
+        if not usable:
             continue
 
         gt = variant.genotypes[0]
         alleles = [a for a in gt[:-1] if a >= 0]
         het = len(set(alleles)) > 1
+        complete = len(alleles) == len(gt) - 1
 
         chrom = normalize_chrom(variant.CHROM)
         pos = variant.POS
         if (chrom, pos) != site:
             close_site()
             site, site_start = (chrom, pos), len(chroms)
-        ref = variant.REF
+            not_carried.clear()
+        ref = normalize_allele(variant.REF)
         # cyvcf2: FILTER is None for PASS/missing, string for others (e.g. "LowQual")
         fp = variant.FILTER is None or variant.FILTER == "PASS"
 
@@ -167,9 +207,7 @@ def ingest_sample(
         # Missing GT (./.) at a failed site: track as N_FAIL for all ALTs
         if not alleles:
             if not fp:
-                for alt_str in variant.ALT:
-                    if alt_str == "*":
-                        continue
+                for _num, alt_str in usable:
                     chroms.append(chrom)
                     positions.append(pos)
                     refs.append(ref)
@@ -183,12 +221,11 @@ def ingest_sample(
                     quals.append(qual_val)
             continue
 
-        for idx, alt_str in enumerate(variant.ALT):
-            if alt_str == "*":
-                continue
-            alt_allele_num = idx + 1
+        for alt_allele_num, alt_str in usable:
             ac = alleles.count(alt_allele_num)
             if ac == 0:
+                if complete:
+                    not_carried.add((ref, alt_str))
                 continue
 
             chroms.append(chrom)
@@ -222,7 +259,10 @@ def ingest_sample(
         schema=INGEST_SCHEMA,
     )
 
-    pq.write_table(table, out_path)
+    # Whole or absent: a resumed run takes an existing file as done
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
+    pq.write_table(table, tmp_path)
+    os.replace(tmp_path, out_path)
     elapsed = time.monotonic() - t0
     return out_path, elapsed, inconsistent
 
@@ -236,7 +276,7 @@ def _warn_inconsistent(sample_name: str, positions: list[str]) -> None:
     more = f" and {len(positions) - 10} more" if len(positions) > 10 else ""
     logger.warning(
         "[ingest] %s: %d position(s) with a genotype inconsistent with the sample's "
-        "ploidy, recorded as failed calls: %s%s",
+        "ploidy or with a repeated record, recorded as failed calls: %s%s",
         sample_name, len(positions), shown, more,
     )
 
@@ -252,8 +292,8 @@ def ingest_all(
     """Parallel ingestion via ProcessPoolExecutor. Collects all errors before raising.
 
     Warns, per sample, about positions recorded as failed because the genotype
-    exceeds the sample's ploidy. Samples skipped on resume were reported by the
-    run that ingested them.
+    exceeds the sample's ploidy or a repeated record disagrees. Samples skipped on
+    resume were reported by the run that ingested them.
     """
     args_list = [
         (s.sample_id, vcf_paths[i], tmp_dir, s.sex, genome_build)

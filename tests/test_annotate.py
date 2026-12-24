@@ -17,8 +17,14 @@ Coverage derivation:
   WES_kit_B (tech 2, samples 7-9): chr1 2999<pos<=4000 → covers 3500
   pos 5000 not covered by any WES kit.
 """
+import shutil
+
 import pytest
 import cyvcf2
+from click.testing import CliRunner
+
+from afquery.cli import cli
+from afquery.database import Database
 
 
 DATA_VCF = "tests/data/annotate_input.vcf"
@@ -362,3 +368,46 @@ def test_annotate_ac_ref_matches_query(test_db, tmp_path):
         assert {r.AC_REF for r in results} == {v.INFO.get("AFQUERY_AC_REF")}
         checked += 1
     assert checked > 0
+
+
+# ---------------------------------------------------------------------------
+# Output equal to the input
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("link", ["same", "relative", "symlink", "hardlink", "output_is_target"])
+def test_output_that_is_the_input_is_rejected(test_db, tmp_path, monkeypatch, link):
+    """Opening the output would empty the input before it is read."""
+    source = tmp_path / "s.vcf"
+    source.write_text(
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr1\t1500\t.\tA\tT\t.\tPASS\t.\n")
+    before = source.read_bytes()
+    paths = {"input": str(source), "output": str(source)}
+    if link == "relative":
+        monkeypatch.chdir(tmp_path)
+        paths["output"] = "../" + tmp_path.name + "/s.vcf"
+    elif link != "same":
+        other = tmp_path / "other.vcf"
+        if link == "hardlink":
+            other.hardlink_to(source)
+        else:
+            other.symlink_to(source)
+        paths["input" if link == "output_is_target" else "output"] = str(other)
+
+    with pytest.raises(shutil.SameFileError, match="same file"):
+        Database(test_db).annotate_vcf(paths["input"], paths["output"], n_workers=1)
+    result = CliRunner().invoke(cli, [
+        "annotate", "--db", str(test_db), "--input", paths["input"], "--output", paths["output"]])
+    assert result.exit_code == 2
+    assert "same file" in result.output
+    assert source.read_bytes() == before
+
+
+def test_existing_output_is_overwritten(test_db, tmp_path):
+    source, out = tmp_path / "s.vcf", tmp_path / "o.vcf"
+    source.write_text(
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1>\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr1\t1500\t.\tA\tT\t.\tPASS\t.\n")
+    out.write_text("old")
+    Database(test_db).annotate_vcf(str(source), str(out), n_workers=1)
+    assert "AFQUERY_AC=" in out.read_text()
