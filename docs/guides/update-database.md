@@ -247,6 +247,9 @@ afquery update-db --db ./db/ \
   --set-phenotype "E11.9,I10"
 ```
 
+!!! note
+    `--set-sex` does not read the VCF again. A heterozygous call on chrX outside the PARs, or on chrY, becomes a hemizygous carrier when the sample changes to male, while `create-db` would record it as a failed call. If there are many, remove the sample and add it again with the right sex.
+
 ### Batch update from TSV
 
 Create a TSV file with a `sample_name`, `field`, `new_value` header. One change per row; the same sample can appear on multiple rows:

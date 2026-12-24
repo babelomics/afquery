@@ -81,7 +81,8 @@ def _is_inconsistent(
     allele, so on chrX outside the PARs and on chrY a call naming two different
     alleles cannot be read as a haploid genotype: neither two ALT alleles (1/2)
     nor REF and ALT (0/1, a heterozygous call in a male). A homozygous call
-    (1/1) names one allele and is read as haploid. chrM is haploid too, but there
+    (1/1) names one allele and is read as haploid, but not one of three copies or
+    more, which no caller writes for a haploid or diploid sample. chrM is haploid too, but there
     a 0/1 call is heteroplasmy, a mix of mtDNA copies, and only two ALT alleles
     are inconsistent. ``hets`` flags the records whose GT names two different
     alleles. Alleles are told apart by REF and ALT.
@@ -102,7 +103,7 @@ def _is_inconsistent(
     if ploidy == 1:
         if chrom != MITO_CHROM and any(hets):
             return True
-        return len(copies) > 1
+        return len(copies) > 1 or max(copies.values(), default=0) > 2
     if ploidy == 2:
         return disagree or sum(copies.values()) > 2
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
@@ -258,7 +259,9 @@ def ingest_sample(
         schema=INGEST_SCHEMA,
     )
 
-    pq.write_table(table, out_path)
+    # Whole or absent: a resumed run takes an existing file as done
+    pq.write_table(table, out_path + ".tmp")
+    os.replace(out_path + ".tmp", out_path)
     elapsed = time.monotonic() - t0
     return out_path, elapsed, inconsistent
 

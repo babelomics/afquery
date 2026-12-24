@@ -78,7 +78,7 @@ Query multiple positions at once from a file:
 afquery query --db ./db/ --from-file variants.tsv
 ```
 
-The input file is a **headerless TSV** with columns `chrom pos [ref [alt]]` (ref and alt are optional):
+The input file is a **headerless TSV** with columns `chrom pos [ref [alt]]` (ref and alt are optional; without them, every variant at the position is returned):
 
 ```tsv
 chr1	925952	G	A

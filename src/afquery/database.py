@@ -138,6 +138,7 @@ class Database:
 
         Args:
             variants: List of ``(chrom, pos, ref, alt)`` tuples.
+                An empty ``alt``, or ``ref`` and ``alt``, matches every variant there.
             phenotype: Phenotype filter tokens. Use ``"^CODE"`` prefix to exclude.
             sex: ``"both"`` (default), ``"male"``, or ``"female"``.
             tech: Technology filter tokens. Use ``"^TECH"`` prefix to exclude.

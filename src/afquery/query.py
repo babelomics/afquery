@@ -906,12 +906,19 @@ class QueryEngine:
                 fail_as_ref=sf.fail_as_ref,
                 exclude_no_coverage=sf.exclude_no_coverage,
             )
-            result_map = {(r.variant.pos, r.variant.ref, r.variant.alt): r for r in results}
+            # An empty ALT, or REF and ALT, asks for every variant that matches the rest
+            result_map: dict[tuple[int, str, str], list[QueryResult]] = defaultdict(list)
+            for r in results:
+                pos, ref, alt = r.variant.pos, r.variant.ref, r.variant.alt
+                for key in {(pos, ref, alt), (pos, ref, ""), (pos, "", "")}:
+                    result_map[key].append(r)
             seen_on_chrom: set[tuple[int, str, str]] = set()
-            for i, (pos, ref, alt) in zip(idxs, per_chrom):
-                if (pos, ref, alt) in result_map and (pos, ref, alt) not in seen_on_chrom:
-                    seen_on_chrom.add((pos, ref, alt))
-                    tagged.append((i, result_map[(pos, ref, alt)]))
+            for i, key in zip(idxs, per_chrom):
+                for r in result_map.get(key, ()):
+                    found = (r.variant.pos, r.variant.ref, r.variant.alt)
+                    if found not in seen_on_chrom:
+                        seen_on_chrom.add(found)
+                        tagged.append((i, r))
         tagged.sort(key=lambda x: x[0])
         return [r for _, r in tagged]
 
@@ -1047,7 +1054,7 @@ class QueryEngine:
         results = []
         for row, bitmaps in zip(rows, unpacked):
             pos, ref, alt = row[0], row[1], row[2]
-            if (pos, ref, alt) not in requested_variants:
+            if requested_variants.isdisjoint(((pos, ref, alt), (pos, ref, ""), (pos, "", ""))):
                 continue
             eligible = pos_data[pos]
             if not eligible:

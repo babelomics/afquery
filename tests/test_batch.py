@@ -433,3 +433,45 @@ def test_query_batch_multi_mixed_chrom_spellings(test_db):
     chrom_not_found = [w for w in caught if "has no data" in str(w.message)]
     assert chrom_not_found == [], f"Unexpected warnings: {chrom_not_found}"
     assert len(results) == 2
+
+
+def test_batch_without_alleles_returns_every_variant_there(tmp_path):
+    from click.testing import CliRunner
+
+    from afquery.cli import cli
+    from test_variant_info import _build_db
+
+    db = _build_db(tmp_path, [
+        ("S1", "female", "WGS", [("chr1", 1000, "A", "C", "0/1"), ("chr1", 3000, "G", "T", "0/1")]),
+        ("S2", "female", "WGS", [("chr1", 1000, "A", "G", "1/1")]),
+        ("S3", "female", "WGS", [("chr1", 1000, "AT", "A", "0/1")]),
+    ])
+
+    def query(*variants):
+        return [(r.variant.pos, r.variant.ref, r.variant.alt, r.AC) for r in db.query_batch_multi(list(variants))]
+
+    a_c, a_g, at_a, g_t = (1000, "A", "C", 1), (1000, "A", "G", 2), (1000, "AT", "A", 1), (3000, "G", "T", 1)
+    found = query(("chr1", 3000, "", ""), ("chr1", 1000, "", ""))
+    assert found[0] == g_t and sorted(found[1:]) == [a_c, a_g, at_a]
+    assert sorted(query(("chr1", 1000, "A", ""))) == [a_c, a_g]
+    # Each variant once, however many lines ask for it
+    assert query(("chr1", 1000, "A", "G"), ("chr1", 1000, "A", "")) == [a_g, a_c]
+    assert sorted((r.variant.ref, r.variant.alt) for r in db.query_batch("chr1", [(1000, "", "")])) == [
+        ("A", "C"), ("A", "G"), ("AT", "A")]
+
+    lines = tmp_path / "variants.tsv"
+    lines.write_text("chr1\t3000\n")
+    result = CliRunner().invoke(cli, ["query", "--db", str(db._path), "--from-file", str(lines), "--format", "tsv"])
+    assert result.exit_code == 0 and "chr1\t3000\tG\tT\t1\t" in result.output
+
+
+@pytest.mark.parametrize("chrom, pos, sex", [("chrX", 50_000_000, "male"), ("chr1", 1000, "female"), ("chrM", 100, "male")])
+def test_three_copies_are_a_failed_call(tmp_path, chrom, pos, sex):
+    from test_variant_info import _build_db
+
+    db = _build_db(tmp_path, [
+        ("S1", sex, "WGS", [(chrom, pos, "A", "C", "1/1/1")]),
+        ("S2", sex, "WGS", [(chrom, pos, "A", "C", "1/1")]),
+    ])
+    [r] = db.query(chrom, pos)
+    assert (r.AC, r.AN, r.N_FAIL) == ((2, 2, 1) if chrom == "chr1" else (1, 1, 1))
