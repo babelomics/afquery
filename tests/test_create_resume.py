@@ -2,6 +2,7 @@
 import contextlib
 import os
 import shutil
+import threading
 
 import duckdb
 import pytest
@@ -222,6 +223,71 @@ def test_two_at_the_same_time(make, monkeypatch, force):
     with pytest.raises((ExistingDatabaseError, OSError)):
         make("abc")
     assert _carriers(make.root) == RIGHT
+
+
+PUBLISHED = ["variants", "capture", "metadata.sqlite", "manifest.json"]
+
+
+@pytest.mark.parametrize("name", PUBLISHED)
+def test_replaced_while_publishing(make, monkeypatch, name):
+    """The second runs from start to end while the first is putting files in place."""
+    put = Workspace._put
+
+    def overtaken(self, current):
+        if current == name:
+            monkeypatch.setattr(Workspace, "_put", put)
+            make("cba", force=True)
+        put(self, current)
+
+    monkeypatch.setattr(Workspace, "_put", overtaken)
+    with pytest.raises((ExistingDatabaseError, OSError)):
+        make("abc")
+    assert _carriers(make.root) == RIGHT
+
+
+@pytest.mark.parametrize("name", PUBLISHED)
+def test_publishing_while_the_next_run_discards(make, monkeypatch, name):
+    """The first goes on publishing while the second is deleting what it finds."""
+    put, rmtree = Workspace._put, shutil.rmtree
+    waiting, go_on, finished = (threading.Event() for _ in range(3))
+    errors = []
+
+    def slow_put(self, current):
+        if threading.current_thread() is first and current == name:
+            waiting.set()
+            assert go_on.wait(60)
+        put(self, current)
+
+    def slow_rmtree(*args, **kwargs):
+        if threading.current_thread() is not first and not go_on.is_set():
+            go_on.set()
+            assert finished.wait(60)
+        rmtree(*args, **kwargs)
+
+    def run_first():
+        try:
+            make("abc")
+        except (ExistingDatabaseError, OSError) as e:
+            errors.append(e)
+        finally:
+            finished.set()
+
+    first = threading.Thread(target=run_first)
+    monkeypatch.setattr(Workspace, "_put", slow_put)
+    monkeypatch.setattr(shutil, "rmtree", slow_rmtree)
+    first.start()
+    assert waiting.wait(60)
+    try:
+        make("cba", force=True)
+    except (ExistingDatabaseError, OSError) as e:
+        errors.append(e)
+    first.join()
+    try:
+        carriers = _carriers(make.root)
+    except FileNotFoundError:
+        assert errors  # no database at all, and it was reported
+    else:
+        assert carriers == RIGHT
 
 
 def test_force_that_dies_leaves_no_readable_database(make, monkeypatch):

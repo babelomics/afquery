@@ -113,6 +113,9 @@ class Workspace:
 
     def _put(self, name: str) -> None:
         source, target = os.path.join(self.built, name), os.path.join(self.output_dir, name)
+        # Another create-db may have removed `built` and published its own files
+        if not os.path.exists(source):
+            raise ExistingDatabaseError(f"Another create-db is writing to {self.output_dir}.")
         if os.path.isdir(target):
             shutil.rmtree(target)
         os.replace(source, target)
@@ -138,10 +141,13 @@ class Workspace:
         if previous is not None:
             for old in previous["ids"]:
                 shutil.rmtree(os.path.join(previous["tmp_root"], f"create_{old}"), ignore_errors=True)
+        # A run that is publishing right now has no files left to put in place after
+        # this, and what it has already put there is removed next
+        self._remove_leftovers()
         variants = os.path.join(self.output_dir, "variants")
         if os.path.isdir(variants):
             shutil.rmtree(variants)
-        self._remove_leftovers()
+        _remove(os.path.join(self.output_dir, "manifest.json"))
 
     def _load(self) -> dict | None:
         try:
