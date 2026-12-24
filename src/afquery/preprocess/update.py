@@ -210,6 +210,17 @@ def _refuse_unregistered_calls(db_dir: str, first_new_id: int, threads: int) -> 
             )
 
 
+def _read_variants(path: str | os.PathLike) -> pa.Table:
+    """A file of variants, with an empty bitmap in the columns an older release lacks."""
+    table = pq.read_table(path)
+    empty = pa.scalar(serialize(BitMap()), type=pa.large_binary())
+    return pa.table(
+        [table[f.name].cast(f.type) if f.name in table.schema.names
+         else pa.repeat(empty, len(table)) for f in PARQUET_SCHEMA],
+        schema=PARQUET_SCHEMA,
+    )
+
+
 def _merge_rows_into_file(
     out_path: str,
     new_rows: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]],
@@ -231,29 +242,23 @@ def _merge_rows_into_file(
 
     Returns (new_variants, updated_variants).
     """
-    # Read existing Parquet via pyarrow (NOT DuckDB — need Python bitmap deserialization)
-    existing: dict[tuple, tuple[BitMap, BitMap, BitMap, BitMap, BitMap]] = {}
-    if os.path.exists(out_path):
-        table = pq.read_table(out_path)
-        existing_has_fail = "fail_bitmap" in table.schema.names
-        existing_has_phase2 = (
-            "filtered_bitmap" in table.schema.names
-            and "quality_pass_bitmap" in table.schema.names
-        )
-        for i in range(len(table)):
-            pos = table["pos"][i].as_py()
-            ref = table["ref"][i].as_py()
-            alt = table["alt"][i].as_py()
-            het_bm = deserialize(table["het_bitmap"][i].as_py())
-            hom_bm = deserialize(table["hom_bitmap"][i].as_py())
-            fail_bm = deserialize(table["fail_bitmap"][i].as_py()) if existing_has_fail else BitMap()
-            if existing_has_phase2:
-                filt_bm = deserialize(table["filtered_bitmap"][i].as_py())
-                qp_bm = deserialize(table["quality_pass_bitmap"][i].as_py())
-            else:
-                filt_bm = BitMap()
-                qp_bm = BitMap()
-            existing[(pos, ref, alt)] = (het_bm, hom_bm, fail_bm, filt_bm, qp_bm)
+    recompute_phase2 = bool(has_phase2 and wes_tech_bitmaps and min_covered > 0)
+    if not new_rows and not recompute_phase2:
+        return (0, 0)
+
+    # Only the rows that may change are handled one by one, and an update touches few
+    # of the variants of a file. The recomputation can move any row.
+    stored = _read_variants(out_path) if os.path.exists(out_path) else PARQUET_SCHEMA.empty_table()
+    if recompute_phase2:
+        kept = stored.slice(0, 0)
+    else:
+        positions = pa.array({row[0] for row in new_rows}, type=pa.uint32())
+        touched = pc.is_in(stored["pos"], value_set=positions)
+        kept, stored = stored.filter(pc.invert(touched)), stored.filter(touched)
+
+    columns = [stored[name].to_pylist() for name in PARQUET_SCHEMA.names]
+    # (pos, ref, alt) -> its serialized bitmaps, in the order of the schema
+    rows = {key: list(bitmaps) for key, bitmaps in zip(zip(*columns[:3]), zip(*columns[3:]))}
 
     dirty = bool(new_rows)
     new_variants = 0
@@ -261,50 +266,41 @@ def _merge_rows_into_file(
 
     for pos, ref, alt, new_het, new_hom, new_fail, new_qp in new_rows:
         key = (pos, ref, alt)
-        if key in existing:
-            old_het, old_hom, old_fail, old_filt, old_qp = existing[key]
-            existing[key] = (
-                old_het | new_het,
-                old_hom | new_hom,
-                old_fail | new_fail,
-                old_filt,
-                old_qp | new_qp,
-            )
+        added = (new_het, new_hom, new_fail, BitMap(), new_qp)
+        if key in rows:
+            rows[key] = [
+                serialize(deserialize(old) | new) if new else old
+                for old, new in zip(rows[key], added)
+            ]
             updated_variants += 1
         else:
-            existing[key] = (new_het, new_hom, new_fail, BitMap(), new_qp)
+            rows[key] = [serialize(bm) for bm in added]
             new_variants += 1
 
     # Phase 2: recompute filtered_bitmap per row (all rows, since merging may shift any tech)
-    if has_phase2 and wes_tech_bitmaps and min_covered > 0:
-        for key, (het, hom, fail, old_filt, qp) in existing.items():
+    if recompute_phase2:
+        for row in rows.values():
+            het, hom, fail, old_filt, qp = map(deserialize, row)
             carrier_set = het | hom | fail
             new_filt = BitMap()
             for tech_bm in wes_tech_bitmaps.values():
-                qp_count = len(qp & tech_bm)
-                if qp_count < min_covered:
-                    new_filt |= (tech_bm - carrier_set)
+                if len(qp & tech_bm) < min_covered:
+                    new_filt |= tech_bm - carrier_set
             if new_filt != old_filt:
                 dirty = True
-            existing[key] = (het, hom, fail, new_filt, qp)
+                row[3] = serialize(new_filt)
 
     # Nothing moved: leave the file alone. Only reachable when new_rows was empty.
-    if not dirty or not existing:
+    if not dirty or not rows:
         return (0, 0)
 
-    # Sort by (pos, alt)
-    sorted_keys = sorted(existing.keys(), key=lambda k: (k[0], k[2]))
-
-    table = _make_table(
-        [k[0] for k in sorted_keys],
-        [k[1] for k in sorted_keys],
-        [k[2] for k in sorted_keys],
-        [serialize(existing[k][0]) for k in sorted_keys],
-        [serialize(existing[k][1]) for k in sorted_keys],
-        [serialize(existing[k][2]) for k in sorted_keys],
-        [serialize(existing[k][3]) for k in sorted_keys],
-        [serialize(existing[k][4]) for k in sorted_keys],
-    )
+    # Sorted by (pos, alt). All the rows of a position are on the same side, so the
+    # two sides are put together by position alone.
+    keys = sorted(rows, key=lambda k: (k[0], k[2]))
+    table = _make_table(*zip(*keys), *zip(*(rows[k] for k in keys)))
+    if len(kept):
+        table = pa.concat_tables([kept, table])
+        table = table.take(pc.sort_indices(table["pos"])).combine_chunks()
 
     pq.write_table(table, staged.path_for(out_path), row_group_size=row_group_size)
 
