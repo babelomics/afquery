@@ -53,6 +53,8 @@ def _filter_known_chroms(chroms: list[str], source: str) -> list[str]:
 
 def _get_chroms_from_file(parquet_path: str) -> list[str]:
     """SELECT DISTINCT chrom from a single consolidated Parquet file."""
+    if not os.path.exists(parquet_path):
+        return []
     path = parquet_path.replace("'", "''")
     con = storage.connect()
     con.execute("SET enable_progress_bar=false")
@@ -60,8 +62,6 @@ def _get_chroms_from_file(parquet_path: str) -> list[str]:
         rows = con.execute(
             f"SELECT DISTINCT chrom FROM read_parquet('{path}')"
         ).fetchall()
-    except Exception:
-        return []
     finally:
         con.close()
     return _filter_known_chroms([r[0] for r in rows], parquet_path)
@@ -121,8 +121,6 @@ def get_chroms_in_temp_files(tmp_dir: str, threads: int | None = None) -> list[s
         rows = con.execute(
             f"SELECT DISTINCT chrom FROM read_parquet('{glob_pattern}')"
         ).fetchall()
-    except Exception:
-        return []
     finally:
         con.close()
 
@@ -243,8 +241,6 @@ def _discover_bucket_ids(
             ORDER BY 1
         """
         rows = con.execute(sql, params).fetchall()
-    except Exception:
-        rows = []
     finally:
         con.close()
     return [int(r[0]) for r in rows]

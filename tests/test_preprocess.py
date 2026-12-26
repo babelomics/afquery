@@ -6,6 +6,7 @@ import sqlite3
 import time as _time
 from pathlib import Path
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -1069,3 +1070,36 @@ class TestWriteSqliteAndManifest:
         manifest = json.loads((tmp_path / "manifest.json").read_text())
         assert manifest["db_version"] == "2.5"
         assert manifest["genome_build"] == "GRCh38"
+
+
+# ---------------------------------------------------------------------------
+# A file that cannot be read is an error, not a missing chromosome
+# ---------------------------------------------------------------------------
+
+def _truncate(path):
+    path.write_bytes(path.read_bytes()[:-20])
+
+
+@pytest.fixture
+def two_chroms(tmp_path):
+    for i in range(2):
+        _write_parquet(tmp_path / f"sample_{i}.parquet", [
+            ("chr1", 1000, "A", "T", 1, i), ("chrX", 2000, "G", "C", 1, i)])
+    return tmp_path
+
+
+def test_unreadable_chromosome_is_an_error(two_chroms):
+    consolidated = consolidate_temp_files(str(two_chroms))
+    for path in (two_chroms / "consolidated" / "chrom=chrX").iterdir():
+        _truncate(path)
+    with pytest.raises(duckdb.Error):
+        build_all_parquets(str(two_chroms), str(two_chroms / "variants"), n_workers=1,
+                           consolidated_path=consolidated)
+
+
+def test_unreadable_sample_is_an_error(two_chroms):
+    _truncate(two_chroms / "sample_1.parquet")
+    with pytest.raises(duckdb.Error):
+        get_chroms_in_temp_files(str(two_chroms))
+    with pytest.raises(duckdb.Error):
+        _get_chroms_from_file(str(two_chroms / "sample_1.parquet"))
