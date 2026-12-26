@@ -13,7 +13,7 @@ from pyroaring import BitMap
 
 from afquery.bitmaps import serialize
 from afquery.cli import cli
-from afquery.preprocess import build, run_preprocess
+from afquery.preprocess import build, genotypes, run_preprocess
 from afquery.preprocess.build import (
     build_all_parquets, build_chromosome_parquet, consolidate_temp_files,
 )
@@ -70,7 +70,6 @@ def _files(directory) -> dict[str, bytes]:
 @pytest.fixture
 def copies(monkeypatch):
     """Number of parts of each set of calls that was split."""
-    from afquery.preprocess import genotypes
     seen = []
     split = genotypes._split_positions
 
@@ -175,7 +174,8 @@ def test_parts_shrink_with_the_memory_limit():
     assert sizes[2:] == [pytest.approx(MAX_PART_CALLS, rel=0.05), MAX_PART_CALLS]
 
 
-def test_more_calls_than_fit_in_the_memory_limit(tmp_path):
+@pytest.mark.parametrize("n_variants, n_samples", [(1000, 3000), (15_000, 200), (150_000, 20)])
+def test_more_calls_than_fit_in_the_memory_limit(tmp_path, n_variants, n_samples):
     """3 million calls in one bucket, which together need about 300 MB."""
     source = tmp_path / "consolidated" / "chrom=chr1"
     source.mkdir(parents=True)
@@ -183,14 +183,39 @@ def test_more_calls_than_fit_in_the_memory_limit(tmp_path):
         COPY (SELECT v::UINTEGER AS pos, 'A' AS ref, 'C' AS alt, 1::UTINYINT AS gt_ac,
                      s::UINTEGER AS sample_id, true AS filter_pass, 30::INTEGER AS dp,
                      40::INTEGER AS gq, 50::FLOAT AS qual
-              FROM range(1000) t(v), range(3000) u(s) ORDER BY s, v)
+              FROM range({n_variants}) t(v), range({n_samples}) u(s) ORDER BY s, v)
         TO '{source}/data_0.parquet' (FORMAT PARQUET)""")
     counts = build_all_parquets(str(tmp_path), str(tmp_path / "variants"), n_workers=1, memory_limit="100MB",
                                 consolidated_path=str(tmp_path / "consolidated"))
-    assert counts == {"chr1": 1000}
+    assert counts == {"chr1": n_variants}
     table = pq.read_table(tmp_path / "variants" / "chr1" / "bucket_0.parquet")
-    assert table["pos"].to_pylist() == list(range(1000))
-    assert set(table["het_bitmap"].to_pylist()) == {serialize(BitMap(list(range(3000))))}
+    assert table["pos"].to_pylist() == list(range(n_variants))
+    assert set(table["het_bitmap"].to_pylist()) == {serialize(BitMap(list(range(n_samples))))}
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+@pytest.mark.parametrize("part", [10**9, 300_000])
+def test_the_lists_of_a_variant_have_the_samples_in_the_same_order(tmp_path, monkeypatch, threads, part):
+    for i in range(8):
+        duckdb.execute(f"""
+            COPY (SELECT v::UINTEGER AS pos, 'A' AS ref, 'C' AS alt, (1 + (s + v) % 2)::UTINYINT AS gt_ac,
+                         s::UINTEGER AS sample_id, (s + v) % 5 > 0 AS filter_pass,
+                         CASE WHEN (s + v) % 3 > 0 THEN s + v END::INTEGER AS dp,
+                         (s + 2 * v)::INTEGER AS gq, (s + 3 * v)::FLOAT AS qual
+                  FROM range(1000) t(v), range({i * 100}, {i * 100 + 100}) u(s)
+                  WHERE hash(s, v) % 4 > 0 ORDER BY hash(s, v))
+            TO '{tmp_path}/{i}.parquet' (FORMAT PARQUET)""")
+    monkeypatch.setattr(genotypes, "MAX_PART_CALLS", part)
+    (tmp_path / "work").mkdir()
+    n_calls = 0
+    for pos, _, _, samples, *lists in genotypes.iter_variants(
+            f"{tmp_path}/*.parquet", "", [], str(tmp_path / "work"), threads=threads):
+        assert len(set(samples)) == len(samples)
+        assert list(zip(*lists, strict=True)) == [
+            (1 + (s + pos) % 2, (s + pos) % 5 > 0, s + pos if (s + pos) % 3 else None, s + 2 * pos, s + 3 * pos)
+            for s in samples]
+        n_calls += len(samples)
+    assert n_calls == duckdb.execute(f"SELECT count(*) FROM '{tmp_path}/*.parquet'").fetchone()[0]
 
 
 def test_what_does_not_fit_in_memory_goes_to_the_working_directory(tmp_path, monkeypatch):

@@ -76,14 +76,18 @@ def iter_variants(
     """Yield each variant with the calls of its samples, sorted by (pos, alt).
 
     The rows are (pos, ref, alt, sample_ids, gt_acs, filter_passes), followed by
-    (dps, gqs, quals) if `quality`, with the lists sorted by sample.
+    (dps, gqs, quals) if `quality`. The lists are in no particular order, but the same
+    in all of them.
 
     `source` is a path or glob, escaped for SQL, and `where` selects its rows.
     `n_calls` is the number selected, if known. `work_dir` is an existing directory for
     this call alone, which the caller removes.
     """
     columns = ["gt_ac", "filter_pass"] + (["dp", "gq", "qual"] if quality else [])
-    lists = ", ".join(f"list({c} ORDER BY sample_id)" for c in ["sample_id", *columns])
+    # Not list(... ORDER BY sample_id): each list would be sorted on its own, which takes
+    # up to 1,500 bytes per call before DuckDB 2 and most of the time in any version.
+    # Without it, every list gets the calls of a variant in the order they are read.
+    lists = ", ".join(f"list({c})" for c in ["sample_id", *columns])
 
     con = storage.connect(threads)
 
@@ -122,11 +126,16 @@ def iter_variants(
             f"FROM read_parquet('{source}', hive_partitioning=false) {where}) "
             f"TO '{copy}' (FORMAT PARQUET)", params,
         )
-        counts = con.execute(
-            f"SELECT pos, count(*) AS n FROM read_parquet('{copy}', hive_partitioning=false) "
+        con.execute(
+            f"SELECT pos, count(*) FROM read_parquet('{copy}', hive_partitioning=false) "
             "GROUP BY pos ORDER BY pos"
-        ).fetchnumpy()
-        for first, last in _split_positions(counts["pos"], counts["n"], part_calls):
+        )
+        # Not fetchnumpy, which fails in old versions of DuckDB with numpy 2
+        counts = []
+        while chunk := con.fetchmany(100_000):
+            counts.append(np.array(chunk, dtype=np.int64))
+        positions, calls = np.concatenate(counts).T
+        for first, last in _split_positions(positions, calls, part_calls):
             yield from variants(copy, f"WHERE pos BETWEEN {first} AND {last}", [])
     finally:
         con.close()
