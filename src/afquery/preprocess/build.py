@@ -2,11 +2,15 @@ import glob as glob_module
 import logging
 import multiprocessing
 import os
+import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import closing
+from typing import Iterator
 
+import duckdb
 import tqdm
 
 import pyarrow as pa
@@ -14,12 +18,15 @@ import pyarrow.parquet as pq
 from pyroaring import BitMap
 
 from .. import storage
-from ..bitmaps import serialize
+from ..bitmaps import deserialize, serialize
 from ..constants import ALL_CHROMS
+from .genotypes import iter_variants
 
 logger = logging.getLogger(__name__)
 
 BUCKET_SIZE = storage.BUCKET_SIZE
+# Subdirectory of the working directory for the temporary files of the build
+SCRATCH = ".build"
 
 PARQUET_SCHEMA = pa.schema([
     ("pos",                 pa.uint32()),
@@ -49,6 +56,11 @@ def _filter_known_chroms(chroms: list[str], source: str) -> list[str]:
             len(unknown), source, ", ".join(unknown),
         )
     return known
+
+
+def _scratch_dir(tmp_dir: str, name: str) -> str:
+    """Directory for the temporary files of one task of the build."""
+    return os.path.join(tmp_dir, SCRATCH, name)
 
 
 def _get_chroms_from_file(parquet_path: str) -> list[str]:
@@ -85,11 +97,18 @@ def consolidate_temp_files(
     con = storage.connect(threads)
     con.execute(f"SET memory_limit='{memory_limit}'")
     con.execute("SET enable_progress_bar=false")
-    con.execute(
-        f"COPY (SELECT * FROM read_parquet('{glob_pattern}')) "
-        f"TO '{out_dir_esc}' (FORMAT PARQUET, PARTITION_BY (chrom))"
-    )
-    con.close()
+    # By default DuckDB writes what does not fit in memory to the current directory
+    scratch = _scratch_dir(tmp_dir, "consolidate")
+    os.makedirs(scratch, exist_ok=True)
+    con.execute("SET temp_directory='{}'".format(scratch.replace("'", "''")))
+    try:
+        con.execute(
+            f"COPY (SELECT * FROM read_parquet('{glob_pattern}')) "
+            f"TO '{out_dir_esc}' (FORMAT PARQUET, PARTITION_BY (chrom))"
+        )
+    finally:
+        con.close()
+        shutil.rmtree(scratch, ignore_errors=True)
     return out_dir
 
 
@@ -145,25 +164,6 @@ def _make_table(
         },
         schema=PARQUET_SCHEMA,
     )
-
-
-def _write_flat(
-    chrom: str,
-    variants_dir: str,
-    positions, refs, alts,
-    het_bitmaps, hom_bitmaps, fail_bitmaps,
-    filtered_bitmaps, quality_pass_bitmaps,
-    row_group_size: int,
-) -> None:
-    table = _make_table(
-        positions, refs, alts,
-        het_bitmaps, hom_bitmaps, fail_bitmaps,
-        filtered_bitmaps, quality_pass_bitmaps,
-    )
-    out_path = os.path.join(variants_dir, f"{chrom}.parquet")
-    tmp_path = f"{out_path}.{os.getpid()}.tmp"
-    pq.write_table(table, tmp_path, row_group_size=row_group_size)
-    os.rename(tmp_path, out_path)
 
 
 def _passes_quality(dp, gq, qual, min_dp: int, min_gq: int, min_qual: float) -> bool:
@@ -222,28 +222,71 @@ def _compute_phase2_bitmaps(
     return quality_pass_ids, filtered_ids
 
 
-def _discover_bucket_ids(
+def _discover_buckets(
     source: str,
     base_where: str,
     params: list,
     memory_limit: str = "2GB",
-) -> list[int]:
-    """Discover distinct bucket IDs (pos // BUCKET_SIZE) present in source."""
+) -> dict[int, int]:
+    """Bucket ids (pos // BUCKET_SIZE) present in source, ascending, with their number of calls."""
     con = storage.connect()
     if memory_limit:
         con.execute(f"SET memory_limit='{memory_limit}'")
     con.execute("SET enable_progress_bar=false")
     try:
-        sql = f"""
-            SELECT DISTINCT CAST(pos AS BIGINT) // {BUCKET_SIZE} AS bucket_id
+        rows = con.execute(f"""
+            SELECT CAST(pos AS BIGINT) // {BUCKET_SIZE} AS bucket_id, count(*)
             FROM read_parquet('{source}')
             {base_where}
+            GROUP BY 1
             ORDER BY 1
-        """
-        rows = con.execute(sql, params).fetchall()
+        """, params).fetchall()
     finally:
         con.close()
-    return [int(r[0]) for r in rows]
+    return {int(bucket_id): n_calls for bucket_id, n_calls in rows}
+
+
+def _build_table(
+    variants: Iterator[tuple],
+    min_dp: int,
+    min_gq: int,
+    min_qual: float,
+    min_covered: int,
+    wes_tech_bitmaps_bytes: dict[int, bytes] | None,
+) -> pa.Table:
+    """Bitmaps of each variant given by `iter_variants`, in the same order."""
+    wes_tech_bitmaps = (
+        {tid: deserialize(b) for tid, b in wes_tech_bitmaps_bytes.items()}
+        if wes_tech_bitmaps_bytes else None
+    )
+    columns: tuple[list, ...] = tuple([] for _ in PARQUET_SCHEMA)
+    with closing(variants):  # removes its temporary files, also after an error here
+        for pos, ref, alt, sample_ids, gt_acs, filter_passes, dps, gqs, quals in variants:
+            het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
+            hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
+            fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
+            if not het_ids and not hom_ids and not fail_ids:
+                continue
+            quality_pass_ids, filtered_ids = _compute_phase2_bitmaps(
+                sample_ids, gt_acs, filter_passes, dps, gqs, quals,
+                het_ids, hom_ids, fail_ids,
+                min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps,
+            )
+            bitmaps = (serialize(BitMap(ids)) for ids in
+                       (het_ids, hom_ids, fail_ids, filtered_ids, quality_pass_ids))
+            for column, value in zip(columns, (pos, ref, alt, *bitmaps)):
+                column.append(value)
+    return _make_table(*columns)
+
+
+def _write_table(table: pa.Table, out_path: str, row_group_size: int) -> None:
+    """Write a file of variants whole or not at all. No file if there are no variants."""
+    if not len(table):
+        return
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    tmp_path = f"{out_path}.{os.getpid()}.tmp"
+    pq.write_table(table, tmp_path, row_group_size=row_group_size)
+    os.rename(tmp_path, out_path)
 
 
 def _build_one_bucket_worker(
@@ -251,7 +294,9 @@ def _build_one_bucket_worker(
     base_where: str,
     params: list,
     bucket_id: int,
+    n_calls: int,
     out_path: str,
+    work_dir: str,
     row_group_size: int,
     memory_limit: str,
     min_dp: int = 0,
@@ -262,93 +307,20 @@ def _build_one_bucket_worker(
 ) -> tuple[int, int, float]:
     """Build one bucket Parquet file. Returns (bucket_id, variant_count, elapsed_seconds).
 
+    `n_calls` is the number of genotypes in the bucket, and `work_dir` a directory
+    for the temporary files of this bucket alone.
+
     Top-level function (picklable) for use with ProcessPoolExecutor.
     """
-    from ..bitmaps import deserialize as _deser
     t0 = time.monotonic()
     bucket_start = bucket_id * BUCKET_SIZE
-    bucket_end = bucket_start + BUCKET_SIZE
-    if base_where:
-        full_where = f"{base_where} AND pos >= {bucket_start} AND pos < {bucket_end}"
-    else:
-        full_where = f"WHERE pos >= {bucket_start} AND pos < {bucket_end}"
-
-    wes_tech_bitmaps = (
-        {tid: _deser(b) for tid, b in wes_tech_bitmaps_bytes.items()}
-        if wes_tech_bitmaps_bytes else None
+    where = (f"{base_where} AND" if base_where else "WHERE") + (
+        f" pos >= {bucket_start} AND pos < {bucket_start + BUCKET_SIZE}"
     )
-
-    con = storage.connect()
-    if memory_limit:
-        con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute("SET preserve_insertion_order=false")
-    con.execute("SET enable_progress_bar=false")
-
-    sql = f"""
-        SELECT
-            pos, ref, alt,
-            list(sample_id   ORDER BY sample_id) AS sample_ids,
-            list(gt_ac       ORDER BY sample_id) AS gt_acs,
-            list(filter_pass ORDER BY sample_id) AS filter_passes,
-            list(dp          ORDER BY sample_id) AS dps,
-            list(gq          ORDER BY sample_id) AS gqs,
-            list(qual        ORDER BY sample_id) AS quals
-        FROM read_parquet('{source}')
-        {full_where}
-        GROUP BY pos, ref, alt
-        ORDER BY pos, alt
-    """
-    rows = con.execute(sql, params).fetchall()
-    con.close()
-
-    if not rows:
-        return bucket_id, 0, time.monotonic() - t0
-
-    positions = []
-    refs = []
-    alts = []
-    het_bitmaps = []
-    hom_bitmaps = []
-    fail_bitmaps = []
-    filtered_bitmaps = []
-    quality_pass_bitmaps = []
-
-    for pos, ref, alt, sample_ids, gt_acs, filter_passes, dps, gqs, quals in rows:
-        het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
-        hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
-        fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
-        if not het_ids and not hom_ids and not fail_ids:
-            continue
-        quality_pass_ids, filtered_ids = _compute_phase2_bitmaps(
-            sample_ids, gt_acs, filter_passes, dps, gqs, quals,
-            het_ids, hom_ids, fail_ids,
-            min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps,
-        )
-        positions.append(pos)
-        refs.append(ref)
-        alts.append(alt)
-        het_bitmaps.append(serialize(BitMap(het_ids)))
-        hom_bitmaps.append(serialize(BitMap(hom_ids)))
-        fail_bitmaps.append(serialize(BitMap(fail_ids)))
-        filtered_bitmaps.append(serialize(BitMap(filtered_ids)))
-        quality_pass_bitmaps.append(serialize(BitMap(quality_pass_ids)))
-
-    del rows
-
-    if not positions:
-        return bucket_id, 0, time.monotonic() - t0
-
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    tmp_path = f"{out_path}.{os.getpid()}.tmp"
-    table = _make_table(
-        positions, refs, alts,
-        het_bitmaps, hom_bitmaps, fail_bitmaps,
-        filtered_bitmaps, quality_pass_bitmaps,
-    )
-    pq.write_table(table, tmp_path, row_group_size=row_group_size)
-    os.rename(tmp_path, out_path)
-
-    return bucket_id, len(positions), time.monotonic() - t0
+    variants = iter_variants(source, where, params, work_dir, memory_limit, n_calls=n_calls)
+    table = _build_table(variants, min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps_bytes)
+    _write_table(table, out_path, row_group_size)
+    return bucket_id, len(table), time.monotonic() - t0
 
 
 def build_chromosome_parquet(
@@ -366,12 +338,7 @@ def build_chromosome_parquet(
     wes_tech_bitmaps_bytes: dict[int, bytes] | None = None,
 ) -> int:
     """Build Parquet for one chromosome. Returns variant count."""
-    from ..bitmaps import deserialize as _deser
     params: list = []
-    wes_tech_bitmaps = (
-        {tid: _deser(b) for tid, b in wes_tech_bitmaps_bytes.items()}
-        if wes_tech_bitmaps_bytes else None
-    )
     if consolidated_path is not None and os.path.isdir(consolidated_path):
         # Hive-partitioned: read chromosome-specific subdirectory (no WHERE needed)
         chrom_dir = os.path.join(consolidated_path, f"chrom={chrom}")
@@ -392,90 +359,24 @@ def build_chromosome_parquet(
 
     if partitioned:
         # Process bucket by bucket: avoids loading entire chromosome into memory
-        bucket_ids = _discover_bucket_ids(source, where_clause, params, memory_limit)
-        if not bucket_ids:
-            return 0
         total_count = 0
-        for bucket_id in bucket_ids:
-            out_path = os.path.join(variants_dir, chrom, f"bucket_{bucket_id}.parquet")
+        buckets = _discover_buckets(source, where_clause, params, memory_limit)
+        for bucket_id, n_calls in buckets.items():
             _, count, _ = _build_one_bucket_worker(
-                source, where_clause, params, bucket_id, out_path,
+                source, where_clause, params, bucket_id, n_calls,
+                os.path.join(variants_dir, chrom, f"bucket_{bucket_id}.parquet"),
+                _scratch_dir(tmp_dir, f"{chrom}_{bucket_id}"),
                 row_group_size, memory_limit,
                 min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps_bytes,
             )
             total_count += count
         return total_count
 
-    # Flat: load entire chromosome, write single file
-    con = storage.connect()
-    if memory_limit:
-        con.execute(f"SET memory_limit='{memory_limit}'")
-    con.execute("SET preserve_insertion_order=false")
-    con.execute("SET enable_progress_bar=false")
-
-    sql = f"""
-        SELECT
-            pos, ref, alt,
-            list(sample_id   ORDER BY sample_id) AS sample_ids,
-            list(gt_ac       ORDER BY sample_id) AS gt_acs,
-            list(filter_pass ORDER BY sample_id) AS filter_passes,
-            list(dp          ORDER BY sample_id) AS dps,
-            list(gq          ORDER BY sample_id) AS gqs,
-            list(qual        ORDER BY sample_id) AS quals
-        FROM read_parquet('{source}')
-        {where_clause}
-        GROUP BY pos, ref, alt
-        ORDER BY pos, alt
-    """
-    rows = con.execute(sql, params).fetchall()
-    con.close()
-
-    if not rows:
-        return 0
-
-    positions = []
-    refs = []
-    alts = []
-    het_bitmaps = []
-    hom_bitmaps = []
-    fail_bitmaps = []
-    filtered_bitmaps = []
-    quality_pass_bitmaps = []
-
-    for pos, ref, alt, sample_ids, gt_acs, filter_passes, dps, gqs, quals in rows:
-        het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
-        hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
-        fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
-        if not het_ids and not hom_ids and not fail_ids:
-            continue
-        quality_pass_ids, filtered_ids = _compute_phase2_bitmaps(
-            sample_ids, gt_acs, filter_passes, dps, gqs, quals,
-            het_ids, hom_ids, fail_ids,
-            min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps,
-        )
-        positions.append(pos)
-        refs.append(ref)
-        alts.append(alt)
-        het_bitmaps.append(serialize(BitMap(het_ids)))
-        hom_bitmaps.append(serialize(BitMap(hom_ids)))
-        fail_bitmaps.append(serialize(BitMap(fail_ids)))
-        filtered_bitmaps.append(serialize(BitMap(filtered_ids)))
-        quality_pass_bitmaps.append(serialize(BitMap(quality_pass_ids)))
-
-    del rows  # free DuckDB result before PyArrow allocation
-
-    if not positions:
-        return 0
-
-    _write_flat(
-        chrom, variants_dir,
-        positions, refs, alts,
-        het_bitmaps, hom_bitmaps, fail_bitmaps,
-        filtered_bitmaps, quality_pass_bitmaps,
-        row_group_size,
-    )
-
-    return len(positions)
+    # Flat: a single file with the whole chromosome
+    variants = iter_variants(source, where_clause, params, _scratch_dir(tmp_dir, chrom), memory_limit)
+    table = _build_table(variants, min_dp, min_gq, min_qual, min_covered, wes_tech_bitmaps_bytes)
+    _write_table(table, os.path.join(variants_dir, f"{chrom}.parquet"), row_group_size)
+    return len(table)
 
 
 def _build_chrom_worker(
@@ -503,6 +404,17 @@ def _build_chrom_worker(
     return chrom, count, time.monotonic() - t0
 
 
+def _out_of_memory(memory_limit: str, workers: int) -> str:
+    return (
+        "The build ran out of memory.\n"
+        f"  Current settings: --build-memory {memory_limit}, --build-threads {workers}\n"
+        "  If the machine has no memory left (a worker was killed): fewer --build-threads\n"
+        "  If DuckDB reached its limit (OutOfMemoryException): more --build-memory\n"
+        "  Peak memory is about --build-memory × --build-threads at most. "
+        "Re-run the same command to resume."
+    )
+
+
 def build_all_parquets(
     tmp_dir: str,
     variants_dir: str,
@@ -522,10 +434,11 @@ def build_all_parquets(
 
     When consolidated_path is a Hive-partitioned directory and partitioned=True,
     tasks are submitted at bucket granularity (one 1 Mbp bucket per worker task),
-    allowing full CPU utilization with low per-worker memory (~2 GB default).
+    allowing full CPU utilization with low per-worker memory (at most ~2 GB by default).
 
     For legacy single-file sources, falls back to chromosome-level workers capped at 4.
-    memory_limit sets the DuckDB per-worker limit.
+    memory_limit is the most memory each worker should use. Temporary files go to
+    tmp_dir/.build, which must not be in use by another build.
     resume=True skips already-built Parquet files (bucket-level for Hive, chrom-level for legacy).
     """
     if consolidated_path is not None:
@@ -538,18 +451,21 @@ def build_all_parquets(
     if not valid_chroms:
         return {}
 
+    # Left by a run that was killed
+    shutil.rmtree(os.path.join(tmp_dir, SCRATCH), ignore_errors=True)
+
     effective_workers = n_workers if n_workers is not None else (os.cpu_count() or 1)
 
     # ── Hive-partitioned source + partitioned output ──────────────────────────
     # Use bucket-level parallelism: one task per 1 Mbp bucket across all chroms.
-    # Memory per worker: ~2 GB (1 Mbp × ~20K variants × ~100 carriers → ~500 MB input,
-    # 3–4× GROUP BY overhead → ~2 GB peak). All N cores can run in parallel.
+    # iter_variants keeps the memory of each worker within memory_limit however many
+    # calls a bucket has, so all N cores can run in parallel.
     if consolidated_path is not None and os.path.isdir(consolidated_path) and partitioned:
         t0 = time.monotonic()
 
         # Discover bucket tasks for all chromosomes, skipping already-built buckets
-        all_tasks: list[tuple[str, int, str, str, list, str]] = []
-        # (chrom, bucket_id, source, base_where, params, out_path)
+        all_tasks: list[tuple[str, int, int, str, str]] = []
+        # (chrom, bucket_id, n_calls, source, out_path)
         skipped_full_chroms: list[str] = []
         n_skipped_buckets: int = 0
 
@@ -558,20 +474,23 @@ def build_all_parquets(
             if not os.path.exists(chrom_src_dir):
                 continue
             source = os.path.join(chrom_src_dir, "*.parquet").replace("'", "''")
-            bucket_ids = _discover_bucket_ids(source, "", [], memory_limit)
-            if not bucket_ids:
+            try:
+                buckets = _discover_buckets(source, "", [], memory_limit)
+            except duckdb.OutOfMemoryException as exc:
+                raise RuntimeError(_out_of_memory(memory_limit, 1)) from exc
+            if not buckets:
                 continue
 
             chrom_out_dir = os.path.join(variants_dir, chrom)
             os.makedirs(chrom_out_dir, exist_ok=True)
 
             remaining = []
-            for bucket_id in bucket_ids:
+            for bucket_id, n_calls in buckets.items():
                 out_path = os.path.join(chrom_out_dir, f"bucket_{bucket_id}.parquet")
                 if resume and os.path.exists(out_path):
                     n_skipped_buckets += 1
                     continue
-                remaining.append((chrom, bucket_id, source, "", [], out_path))
+                remaining.append((chrom, bucket_id, n_calls, source, out_path))
 
             if not remaining:
                 skipped_full_chroms.append(chrom)
@@ -593,7 +512,7 @@ def build_all_parquets(
         capped_workers = min(effective_workers, n_buckets)
         logger.info(
             "[build] Discovered %d bucket(s) across %d chromosome(s) (%d worker(s)).\n"
-            "        Memory per worker: %s  |  Estimated peak: %d × %s  |"
+            "        Memory per worker: up to %s  |  Estimated peak: up to %d × %s  |"
             "  Reduce --build-threads if OOM.",
             n_buckets, n_chroms, capped_workers,
             memory_limit, capped_workers, memory_limit,
@@ -603,7 +522,7 @@ def build_all_parquets(
             raise RuntimeError(
                 f"[build] Discovered {n_buckets:,} buckets — this is abnormally high "
                 f"(expected < 100,000 for a human genome). "
-                f"Possible DuckDB float-division bug. Check _discover_bucket_ids."
+                f"Possible DuckDB float-division bug. Check _discover_buckets."
             )
 
         result: dict[str, int] = {}
@@ -615,12 +534,13 @@ def build_all_parquets(
                 futures = {
                     pool.submit(
                         _build_one_bucket_worker,
-                        source, base_where, params, bucket_id, out_path,
+                        source, "", [], bucket_id, n_calls, out_path,
+                        _scratch_dir(tmp_dir, f"{chrom}_{bucket_id}"),
                         row_group_size, memory_limit,
                         min_dp, min_gq, min_qual, min_covered,
                         wes_tech_bitmaps_bytes,
                     ): (chrom, bucket_id)
-                    for chrom, bucket_id, source, base_where, params, out_path in all_tasks
+                    for chrom, bucket_id, n_calls, source, out_path in all_tasks
                 }
                 with tqdm.tqdm(
                     total=total_discovered_buckets,
@@ -632,35 +552,18 @@ def build_all_parquets(
                 ) as bar:
                     for fut in as_completed(futures):
                         chrom, bucket_id = futures[fut]
-                        try:
-                            _, count, elapsed = fut.result()
-                            if count > 0:
-                                result[chrom] = result.get(chrom, 0) + count
-                                total_variants += count
-                            bar.set_postfix(variants=f"{total_variants:,}", refresh=False)
-                            bar.update(1)
-                            logger.debug(
-                                "  [build] %s bucket_%d: %s variant(s) (%.1fs)",
-                                chrom, bucket_id, f"{count:,}", elapsed,
-                            )
-                        except BrokenProcessPool:
-                            raise RuntimeError(
-                                f"A build worker was killed (likely OOM).\n"
-                                f"  Current settings: --build-memory {memory_limit},"
-                                f" --build-threads {capped_workers}\n"
-                                f"  Try: --build-memory 4GB"
-                                f"  OR  --build-threads {max(1, capped_workers // 4)}\n"
-                                f"  Peak memory = --build-memory × --build-threads"
-                            ) from None
-        except BrokenProcessPool:
-            raise RuntimeError(
-                f"A build worker was killed (likely OOM).\n"
-                f"  Current settings: --build-memory {memory_limit},"
-                f" --build-threads {capped_workers}\n"
-                f"  Try: --build-memory 4GB"
-                f"  OR  --build-threads {max(1, capped_workers // 4)}\n"
-                f"  Peak memory = --build-memory × --build-threads"
-            ) from None
+                        _, count, elapsed = fut.result()
+                        if count > 0:
+                            result[chrom] = result.get(chrom, 0) + count
+                            total_variants += count
+                        bar.set_postfix(variants=f"{total_variants:,}", refresh=False)
+                        bar.update(1)
+                        logger.debug(
+                            "  [build] %s bucket_%d: %s variant(s) (%.1fs)",
+                            chrom, bucket_id, f"{count:,}", elapsed,
+                        )
+        except (BrokenProcessPool, duckdb.OutOfMemoryException) as exc:
+            raise RuntimeError(_out_of_memory(memory_limit, capped_workers)) from exc
 
         total = sum(result.values())
         logger.info(

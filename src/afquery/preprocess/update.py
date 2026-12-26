@@ -1,4 +1,5 @@
 import glob as glob_module
+import itertools
 import json
 import logging
 import os
@@ -10,6 +11,8 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -21,7 +24,10 @@ from ..bitmaps import deserialize, serialize, build_phenotype_bitmaps, build_sex
 from ..capture import CaptureIndex, has_sample_padding, load_sample_padding
 from ..constants import VALID_GENOME_BUILDS
 from ..models import AfqueryWarning, Sample, Technology
-from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_temp_files
+from .build import (
+    PARQUET_SCHEMA, _make_table, _passes_quality, _scratch_dir, get_chroms_in_temp_files,
+)
+from .genotypes import iter_variants
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
@@ -348,31 +354,6 @@ def _merge_chromosome_parquet(
     except Exception:
         new_has_quality = False
 
-    # Aggregate new rows via DuckDB
-    glob_pattern = os.path.join(update_tmp_dir, "sample_*.parquet").replace("'", "''")
-    quality_select = (
-        ", list(dp ORDER BY sample_id), list(gq ORDER BY sample_id), list(qual ORDER BY sample_id)"
-        if new_has_quality else ""
-    )
-    con = storage.connect(threads)
-    try:
-        rows = con.execute(
-            f"""
-            SELECT pos, ref, alt,
-                list(sample_id   ORDER BY sample_id),
-                list(gt_ac       ORDER BY sample_id),
-                list(filter_pass ORDER BY sample_id)
-                {quality_select}
-            FROM read_parquet('{glob_pattern}')
-            WHERE chrom = ?
-            GROUP BY pos, ref, alt
-            ORDER BY pos, alt
-            """,
-            [chrom],
-        ).fetchall()
-    finally:
-        con.close()
-
     coverage_filter = coverage_filter or {}
     min_dp = coverage_filter.get("min_dp", 0)
     min_gq = coverage_filter.get("min_gq", 0)
@@ -385,70 +366,55 @@ def _merge_chromosome_parquet(
     # landed. A chromosome that received nothing still has to be revisited.
     recompute_phase2 = bool(has_phase2 and wes_tech_bitmaps and min_covered > 0)
 
-    # Nothing new here and nothing to recompute — leave the files alone.
-    if not rows and not recompute_phase2:
-        return (0, 0)
+    def new_rows() -> Iterator[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]]:
+        glob_pattern = os.path.join(update_tmp_dir, "sample_*.parquet").replace("'", "''")
+        for pos, ref, alt, sample_ids, gt_acs, filter_passes, *quality in iter_variants(
+            glob_pattern, "WHERE chrom = ?", [chrom], _scratch_dir(update_tmp_dir, chrom),
+            threads=threads, quality=new_has_quality,
+        ):
+            het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
+            hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
+            fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
 
-    prepared: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]] = []
-
-    for row in rows:
-        if new_has_quality:
-            pos, ref, alt, sample_ids, gt_acs, filter_passes, dps, gqs, quals = row
-        else:
-            pos, ref, alt, sample_ids, gt_acs, filter_passes = row
-            dps = [None] * len(sample_ids)
-            gqs = [None] * len(sample_ids)
-            quals = [None] * len(sample_ids)
-
-        het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
-        hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
-        fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
-
-        # New quality_pass_ids (only if Phase 2 active)
-        if has_phase2:
-            new_qp_ids = [
-                sid for sid, ac, fp, dp, gq, qual in zip(
-                    sample_ids, gt_acs, filter_passes, dps, gqs, quals
-                )
-                if ac > 0 and fp and _passes_quality(dp, gq, qual, min_dp, min_gq, min_qual)
-            ]
-            new_qp = BitMap(new_qp_ids)
-        else:
-            new_qp = BitMap()
-
-        prepared.append(
-            (pos, ref, alt, BitMap(het_ids), BitMap(hom_ids), BitMap(fail_ids), new_qp)
-        )
+            # New quality_pass_ids (only if Phase 2 active)
+            qp_ids: list[int] = []
+            if has_phase2:
+                dps, gqs, quals = quality or [[None] * len(sample_ids)] * 3
+                qp_ids = [
+                    sid for sid, ac, fp, dp, gq, qual in zip(
+                        sample_ids, gt_acs, filter_passes, dps, gqs, quals
+                    )
+                    if ac > 0 and fp and _passes_quality(dp, gq, qual, min_dp, min_gq, min_qual)
+                ]
+            yield pos, ref, alt, BitMap(het_ids), BitMap(hom_ids), BitMap(fail_ids), BitMap(qp_ids)
 
     if layout is None:
         layout = storage.detect_layout(variants_dir)
     chrom_fmt = storage.chrom_layout(variants_dir, chrom, layout)
 
-    if chrom_fmt == storage.FLAT:
+    def merge(path: Path, rows: list) -> tuple[int, int]:
         return _merge_rows_into_file(
-            str(storage.flat_path(variants_dir, chrom)), prepared,
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
+            str(path), rows, has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
         )
 
-    by_bucket: dict[int, list] = {}
-    for prepared_row in prepared:
-        by_bucket.setdefault(storage.bucket_id(prepared_row[0]), []).append(prepared_row)
+    if chrom_fmt == storage.FLAT:
+        return merge(storage.flat_path(variants_dir, chrom), list(new_rows()))
 
-    target_ids = set(by_bucket)
+    # The new rows come sorted by position, so only those of one bucket are held
+    merged: set[int] = set()
+    total_new = 0
+    total_updated = 0
+    for bid, rows in itertools.groupby(new_rows(), key=lambda row: storage.bucket_id(row[0])):
+        n, u = merge(storage.bucket_path(variants_dir, chrom, bid), list(rows))
+        merged.add(bid)
+        total_new += n
+        total_updated += u
+
     if recompute_phase2:
         # Buckets with no new data must still be revisited, or their
         # N_NO_COVERAGE goes stale and the added samples read as hom-ref there.
-        target_ids |= set(storage.existing_bucket_ids(variants_dir, chrom))
-
-    total_new = 0
-    total_updated = 0
-    for bid in sorted(target_ids):
-        n, u = _merge_rows_into_file(
-            str(storage.bucket_path(variants_dir, chrom, bid)), by_bucket.get(bid, []),
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
-        )
-        total_new += n
-        total_updated += u
+        for bid in set(storage.existing_bucket_ids(variants_dir, chrom)) - merged:
+            merge(storage.bucket_path(variants_dir, chrom, bid), [])
 
     return (total_new, total_updated)
 

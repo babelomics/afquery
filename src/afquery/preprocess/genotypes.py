@@ -1,0 +1,117 @@
+"""Genotypes of every variant, read from the ingested samples in parts that fit in memory.
+
+Gathering the calls of a variant needs all of them in memory, and DuckDB cannot move
+that aggregation to disk. The calls in 1 Mbp grow with the cohort without limit, so
+above some number they are gathered for a few positions at a time.
+"""
+import os
+import re
+import shutil
+from typing import Iterator
+
+import duckdb
+import numpy as np
+
+from .. import storage
+
+# Calls gathered at once. Larger parts are not faster, and smaller ones read the
+# copied calls more times.
+MAX_PART_CALLS = 10_000_000
+# Memory limit needed for each of them, with room for the rest of the process
+BYTES_PER_CALL = 200
+
+_UNITS = {"bytes": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40}
+
+
+def _part_calls(con: duckdb.DuckDBPyConnection) -> int:
+    """Calls that can be gathered at once within the memory limit of the connection."""
+    # DuckDB writes any limit it accepts ('2GB', '50%') as, for example, '1.8 GiB'
+    limit = con.execute("SELECT current_setting('memory_limit')").fetchone()[0]
+    match = re.fullmatch(r"([\d.]+) (\w+)", limit)
+    if match is None or match[2] not in _UNITS:
+        return MAX_PART_CALLS
+    limit_bytes = float(match[1]) * _UNITS[match[2]]
+    return max(1, min(MAX_PART_CALLS, int(limit_bytes / BYTES_PER_CALL)))
+
+
+def _split_positions(positions: np.ndarray, calls: np.ndarray, part_calls: int) -> list[tuple[int, int]]:
+    """Consecutive [first, last] ranges of positions with up to `part_calls` calls each.
+
+    A position is never divided, so one with more calls than that is a part of its own.
+    """
+    total = np.cumsum(calls)
+    parts = []
+    start = done = 0
+    while start < len(positions):
+        end = max(start + 1, int(np.searchsorted(total, done + part_calls, side="right")))
+        parts.append((int(positions[start]), int(positions[end - 1])))
+        start, done = end, int(total[end - 1])
+    return parts
+
+
+def iter_variants(
+    source: str,
+    where: str,
+    params: list,
+    work_dir: str,
+    memory_limit: str | None = None,
+    threads: int | None = 1,
+    n_calls: int | None = None,
+    quality: bool = True,
+) -> Iterator[tuple]:
+    """Yield each variant with the calls of its samples, sorted by (pos, alt).
+
+    The rows are (pos, ref, alt, sample_ids, gt_acs, filter_passes), followed by
+    (dps, gqs, quals) if `quality`, with the lists sorted by sample.
+
+    `source` is a path or glob, escaped for SQL, and `where` selects its rows.
+    `n_calls` is the number selected, if known. `work_dir` is a directory for this call
+    alone, removed at the end.
+    """
+    columns = ["gt_ac", "filter_pass"] + (["dp", "gq", "qual"] if quality else [])
+    lists = ", ".join(f"list({c} ORDER BY sample_id)" for c in ["sample_id", *columns])
+
+    con = storage.connect(threads)
+
+    def variants(source: str, where: str, params: list) -> Iterator[tuple]:
+        con.execute(
+            f"SELECT pos, ref, alt, {lists} FROM read_parquet('{source}') {where} "
+            "GROUP BY pos, ref, alt ORDER BY pos, alt", params,
+        )
+        # One at a time: as Python objects the calls take several times more memory
+        while (row := con.fetchone()) is not None:
+            yield row
+
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        if memory_limit:
+            con.execute(f"SET memory_limit='{memory_limit}'")
+        con.execute("SET preserve_insertion_order=false")
+        con.execute("SET enable_progress_bar=false")
+        # By default DuckDB writes what does not fit in memory to the current directory
+        con.execute("SET temp_directory='{}'".format(os.path.join(work_dir, "duckdb").replace("'", "''")))
+
+        part_calls = _part_calls(con)
+        if n_calls is None:
+            n_calls = con.execute(
+                f"SELECT count(*) FROM read_parquet('{source}') {where}", params
+            ).fetchone()[0]
+        if n_calls <= part_calls:
+            yield from variants(source, where, params)
+            return
+
+        # The source holds other calls too, and reading all of it for every part would
+        # take longer than gathering them
+        copy = os.path.join(work_dir, "calls.parquet").replace("'", "''")
+        con.execute(
+            f"COPY (SELECT pos, ref, alt, sample_id, {', '.join(columns)} "
+            f"FROM read_parquet('{source}') {where}) TO '{copy}' (FORMAT PARQUET)", params,
+        )
+        counts = con.execute(
+            f"SELECT pos, count(*) AS n FROM read_parquet('{copy}') GROUP BY pos ORDER BY pos"
+        ).fetchnumpy()
+        for first, last in _split_positions(counts["pos"], counts["n"], part_calls):
+            yield from variants(copy, f"WHERE pos BETWEEN {first} AND {last}", [])
+    finally:
+        con.close()
+        shutil.rmtree(work_dir, ignore_errors=True)
