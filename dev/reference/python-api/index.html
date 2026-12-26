@@ -2957,14 +2957,15 @@ two columns with the same name.</p>
 <a id="__codelineno-31-11" name="__codelineno-31-11" href="#__codelineno-31-11"></a>    <span class="n">N_HOM_REF</span><span class="p">:</span> <span class="nb">int</span>           <span class="c1"># Homozygous ref count (hemizygous for REF where haploid)</span>
 <a id="__codelineno-31-12" name="__codelineno-31-12" href="#__codelineno-31-12"></a>    <span class="n">N_FAIL</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Eligible samples with a failed call at the position (out of AC and AN)</span>
 <a id="__codelineno-31-13" name="__codelineno-31-13" href="#__codelineno-31-13"></a>    <span class="n">N_NO_COVERAGE</span><span class="p">:</span> <span class="nb">int</span>       <span class="c1"># Eligible samples whose tech lacks evidence (excluded from N_HOM_REF)</span>
-<a id="__codelineno-31-14" name="__codelineno-31-14" href="#__codelineno-31-14"></a>    <span class="n">AC_REF</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Reference alleles at the position (AN minus the AC of every ALT there)</span>
+<a id="__codelineno-31-14" name="__codelineno-31-14" href="#__codelineno-31-14"></a>    <span class="n">AC_REF</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Reference alleles at the position (alleles in AN not taken by any ALT there)</span>
 <a id="__codelineno-31-15" name="__codelineno-31-15" href="#__codelineno-31-15"></a>    <span class="n">AF_CI_LOW</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>  <span class="c1"># 95% Clopper-Pearson interval of AF (None unless ci=True)</span>
 <a id="__codelineno-31-16" name="__codelineno-31-16" href="#__codelineno-31-16"></a>    <span class="n">AF_CI_HIGH</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>
 <a id="__codelineno-31-17" name="__codelineno-31-17" href="#__codelineno-31-17"></a>    <span class="n">FAF95</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>      <span class="c1"># Filtering AF at 95% confidence; 0 if AC &lt;= 1</span>
 </code></pre></div>
-<p><code>AC_REF</code> is the same for every allele of a position, so
-<code>AN == AC_REF + sum(AC of the position's alleles)</code>, and the reference frequency
-is <code>AC_REF / AN</code>. <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code> come last and default to
+<p><code>AC_REF</code> is the same for every allele of a position.
+<code>AN == AC_REF + sum(AC of the position's alleles)</code>, except where a sample carries
+<a href="../../getting-started/understanding-output/#multi-allelic-sites">more ALT copies than chromosomes</a>.
+The reference frequency is <code>AC_REF / AN</code>. <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code> come last and default to
 <code>None</code>, so positional construction of <code>QueryResult</code> keeps working. They are also
 <code>None</code> when AN is 0.</p>
 <p>At a biallelic site the genotype categories partition the eligible samples:

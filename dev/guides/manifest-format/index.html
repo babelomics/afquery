@@ -2304,6 +2304,10 @@ Every sample needs at least one code. An empty cell stops the build with <code>p
 <li><strong>WGS technologies</strong> (no BED file): all positions are always eligible</li>
 <li><strong>WES technologies</strong> (with BED file): coverage is determined by <code>&lt;tech&gt;.bed</code> in <code>--bed-dir</code></li>
 </ul>
+<div class="admonition warning">
+<p class="admonition-title">Many BED files</p>
+<p>Samples captured with the same regions should share one <code>tech_name</code>. A BED for each sample is possible, but <code>annotate</code> and <code>dump</code> then take much more time and memory: with thousands of BEDs the size of an exome, the memory can exceed that of a large server.</p>
+</div>
 <div class="admonition important">
 <p class="admonition-title">WES BED files</p>
 <p>For any technology that is not WGS, you must provide a BED file named <code>&lt;tech&gt;.bed</code> in

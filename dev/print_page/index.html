@@ -2863,7 +2863,7 @@
 <h2 aria-level="3" id="getting-started-installation-requirements">Requirements</h2>
 <ul>
 <li>Python 3.10 or later</li>
-<li>For the build phase (<code>create-db</code>): 2–8 GB RAM per worker (see <a href="#advanced-performance">Performance Tuning</a>)</li>
+<li>For the build phase (<code>create-db</code>): up to 2 GB RAM per worker, and 8 GB in total at least for large cohorts (see <a href="#advanced-performance">Performance Tuning</a>)</li>
 </ul>
 <hr />
 <h2 aria-level="3" id="getting-started-installation-pip">pip</h2>
@@ -3140,7 +3140,7 @@
 </tr>
 <tr>
 <td><strong>AC_REF</strong></td>
-<td>Reference allele count at the position — <code>AN</code> minus the AC of every alt allele stored there. At a biallelic site it is <code>AN − AC</code>; the reference frequency is <code>AC_REF / AN</code></td>
+<td>Reference allele count at the position — the alleles in <code>AN</code> not taken by any alt allele stored there. At a biallelic site it is <code>AN − AC</code>; the reference frequency is <code>AC_REF / AN</code></td>
 </tr>
 <tr>
 <td><strong>n_eligible</strong></td>
@@ -3704,7 +3704,7 @@ with the current script and rebuild the database.</p>
 <tr>
 <td><strong>AC_REF</strong></td>
 <td>int</td>
-<td>Reference allele count — the alleles in AN not taken by any ALT allele stored at this position (<code>AN</code> minus the AC of every ALT there, whatever its REF). It is the same on every line of a position and equals <code>AN − AC</code> at a biallelic site. The reference frequency is <code>AC_REF / AN</code> (see <a href="#getting-started-understanding-output-multi-allelic-sites">Multi-allelic sites</a>)</td>
+<td>Reference allele count — the alleles in AN not taken by any ALT allele stored at this position (whatever its REF). It is the same on every line of a position and equals <code>AN − AC</code> at a biallelic site. The reference frequency is <code>AC_REF / AN</code> (see <a href="#getting-started-understanding-output-multi-allelic-sites">Multi-allelic sites</a>)</td>
 </tr>
 <tr>
 <td><strong>N_HET</strong></td>
@@ -3844,10 +3844,16 @@ reference for this allele, so it appears in none of <code>N_HET</code>, <code>N_
 number of such samples. AC, AN and AF are not affected.</p>
 <p>AN, <code>AC_REF</code> and <code>N_FAIL</code> describe the position, so they are the same on every
 line of a multi-allelic site, and AN equals <code>AC_REF</code> plus the AC of all its ALT
-alleles. A sample with a failed call for any of the alleles is counted in
-<code>N_FAIL</code> on every line. Sites are defined by position whatever the REF of their
+alleles, with one exception below. A sample with a failed call for any of the
+alleles is counted in <code>N_FAIL</code> on every line. Sites are defined by position whatever the REF of their
 alleles, so after normalization an insertion, a deletion and a SNV starting at
 the same position share AN, <code>AC_REF</code> and <code>N_FAIL</code>.</p>
+<p>A SNV and an indel at one position can be on the same chromosome, which then
+adds one to the AC of each but one to AN. AFQuery does not store the phase, so it
+takes each ALT copy to be on a different chromosome while the sample has enough
+of them. A sample with more ALT copies than chromosomes, such as <code>1/1</code> for the SNV
+and <code>0/1</code> for the indel, has no reference allele. Where there are such samples, <code>AC_REF</code>
+plus the AC of all the ALT alleles is more than AN.</p>
 <p>The reference frequency is therefore <code>AC_REF / AN</code>, not <code>1 − AF</code>. With AN=16,
 a deletion with AC=4 and an insertion with AC=2 at one position, <code>AC_REF</code> is 10
 and the reference frequency 0.625, while <code>1 − AF</code> gives 0.75 and 0.875.
@@ -3929,7 +3935,7 @@ both lines.</p>
 <tr>
 <td><code>AFQUERY_AC_REF</code></td>
 <td>1 (per site)</td>
-<td>Reference allele count — <code>AFQUERY_AN</code> minus the AC of every ALT allele stored at the position, including alleles the record does not list</td>
+<td>Reference allele count — the alleles in <code>AFQUERY_AN</code> not taken by any ALT allele stored at the position, including alleles the record does not list</td>
 </tr>
 <tr>
 <td><code>AFQUERY_N_HET</code></td>
@@ -4030,7 +4036,7 @@ both lines.</p>
 <a id="guides-create-database-__codelineno-3-3" name="__codelineno-3-3" href="#guides-create-database-__codelineno-3-3"></a><span class="w">  </span>--output-dir<span class="w"> </span>./db/<span class="w"> </span><span class="se">\</span>
 <a id="guides-create-database-__codelineno-3-4" name="__codelineno-3-4" href="#guides-create-database-__codelineno-3-4"></a><span class="w">  </span>--genome-build<span class="w"> </span>GRCh38<span class="w"> </span><span class="se">\</span>
 <a id="guides-create-database-__codelineno-3-5" name="__codelineno-3-5" href="#guides-create-database-__codelineno-3-5"></a><span class="w">  </span>--build-threads<span class="w"> </span><span class="m">32</span><span class="w"> </span><span class="se">\</span>
-<a id="guides-create-database-__codelineno-3-6" name="__codelineno-3-6" href="#guides-create-database-__codelineno-3-6"></a><span class="w">  </span>--build-memory<span class="w"> </span>4GB
+<a id="guides-create-database-__codelineno-3-6" name="__codelineno-3-6" href="#guides-create-database-__codelineno-3-6"></a><span class="w">  </span>--build-memory<span class="w"> </span>2GB
 </code></pre></div>
 <table>
 <thead>
@@ -4049,7 +4055,7 @@ both lines.</p>
 <tr>
 <td><code>--build-memory</code></td>
 <td><code>2GB</code></td>
-<td>Increase for dense WGS regions or large cohorts</td>
+<td>Memory limit per worker. The default is enough for large cohorts and dense WGS regions. Less than <code>512MB</code> saves little in dense regions, and is slower</td>
 </tr>
 <tr>
 <td><code>--threads</code></td>
@@ -4058,7 +4064,7 @@ both lines.</p>
 </tr>
 </tbody>
 </table>
-<p>The build phase uses one DuckDB process per 1-Mbp bucket. With <code>--build-threads 32</code> and <code>--build-memory 4GB</code>, peak RAM usage is approximately <code>32 × 4 = 128 GB</code>.</p>
+<p>Each build worker handles one 1-Mbp bucket at a time, and splits it if its genotypes do not fit in <code>--build-memory</code>. With <code>--build-threads 32</code> and <code>--build-memory 2GB</code>, peak RAM usage is at most about <code>32 × 2 = 64 GB</code>. The merge of the samples, before the build, uses up to 8 GB. See <a href="#advanced-performance-memory-sizing">Performance Tuning</a>.</p>
 <hr />
 <h2 aria-level="4" id="guides-create-database-resume-behavior">Resume Behavior</h2>
 <p>If <code>create-db</code> is interrupted, it resumes automatically from where it left off. Individual bucket Parquet files that were already written are skipped.</p>
@@ -4072,7 +4078,7 @@ both lines.</p>
 </div>
 <hr />
 <h2 aria-level="4" id="guides-create-database-filterpass-behavior">FILTER=PASS Behavior</h2>
-<p>Only <code>FILTER=PASS</code> calls (or calls with no FILTER field) contribute to AC. Calls that fail a filter are stored in <code>fail_bitmap</code>; at query time those samples are left out of AC and AN and reported as <code>N_FAIL</code>. Genotypes that carry more alleles than the sample's ploidy (e.g. <code>1/2</code> on chrX in a male) are stored the same way, and ingestion logs a warning listing them.</p>
+<p>Only <code>FILTER=PASS</code> calls (or calls with no FILTER field) contribute to AC. Calls that fail a filter are stored in <code>fail_bitmap</code>; at query time those samples are left out of AC and AN and reported as <code>N_FAIL</code>. Genotypes that carry more alleles than the sample's ploidy (e.g. <code>1/2</code> on chrX in a male; SNVs and indels are <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">counted apart</a>) are stored the same way, and ingestion logs a warning listing them.</p>
 <p>See <a href="#advanced-filter-pass-tracking">FILTER=PASS Tracking</a> for details.</p>
 <hr />
 <h2 aria-level="4" id="guides-create-database-coverage-evidence-filters">Coverage-Evidence Filters</h2>
@@ -4254,6 +4260,10 @@ Every sample needs at least one code. An empty cell stops the build with <code>p
 <li><strong>WGS technologies</strong> (no BED file): all positions are always eligible</li>
 <li><strong>WES technologies</strong> (with BED file): coverage is determined by <code>&lt;tech&gt;.bed</code> in <code>--bed-dir</code></li>
 </ul>
+<div class="admonition warning">
+<p class="admonition-title">Many BED files</p>
+<p>Samples captured with the same regions should share one <code>tech_name</code>. A BED for each sample is possible, but <code>annotate</code> and <code>dump</code> then take much more time and memory: with thousands of BEDs the size of an exome, the memory can exceed that of a large server.</p>
+</div>
 <div class="admonition important">
 <p class="admonition-title">WES BED files</p>
 <p>For any technology that is not WGS, you must provide a BED file named <code>&lt;tech&gt;.bed</code> in
@@ -4400,6 +4410,8 @@ in the manifest (no BED file required for WGS).</p>
 <a id="guides-update-database-__codelineno-2-3" name="__codelineno-2-3" href="#guides-update-database-__codelineno-2-3"></a><span class="w">  </span>--add-samples<span class="w"> </span>new_samples.tsv<span class="w"> </span><span class="se">\</span>
 <a id="guides-update-database-__codelineno-2-4" name="__codelineno-2-4" href="#guides-update-database-__codelineno-2-4"></a><span class="w">  </span>--bed-dir<span class="w"> </span>./beds/
 </code></pre></div>
+<h3 aria-level="5" id="guides-update-database-samples-stored-by-an-earlier-version">Samples stored by an earlier version</h3>
+<p><code>update-db</code> does not read again the VCFs of the samples already in the database, so they keep the genotypes that the version that ingested them recorded. In particular, 0.9.0 and earlier recorded as failed the samples with a SNV and an indel at the same position and more copies in all than their ploidy. To correct them, <a href="#guides-create-database">create the database again</a> (see <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>).</p>
 <h3 aria-level="5" id="guides-update-database-padding-of-new-samples">Padding of new samples</h3>
 <p>The new manifest may have a <a href="#guides-manifest-format-padding-capture-regions"><code>padding_bp</code></a> column:</p>
 <ul>
@@ -4832,7 +4844,7 @@ for when to reach for each flag.</p>
 <td><code>AFQUERY_AC_REF</code></td>
 <td>Integer</td>
 <td>1 (per site)</td>
-<td>Reference allele count (<code>AFQUERY_AN</code> minus the AC of every ALT allele stored in the database at the position, including alleles absent from the input record). The reference frequency is <code>AFQUERY_AC_REF / AFQUERY_AN</code>. It is not <code>1 − AFQUERY_AF</code> at a multi-allelic site, nor <code>AN − ΣAFQUERY_AC</code> when the record does not list every stored allele. Not written when no sample is eligible, in which case only <code>AFQUERY_AN=0</code> is</td>
+<td>Reference allele count (the alleles in <code>AFQUERY_AN</code> not taken by any ALT allele stored in the database at the position, including alleles absent from the input record). The reference frequency is <code>AFQUERY_AC_REF / AFQUERY_AN</code>. It is not <code>1 − AFQUERY_AF</code> at a multi-allelic site, nor <code>AN − ΣAFQUERY_AC</code> when the record does not list every stored allele. Not written when no sample is eligible, in which case only <code>AFQUERY_AN=0</code> is</td>
 </tr>
 <tr>
 <td><code>AFQUERY_N_HET</code></td>
@@ -4980,8 +4992,8 @@ for when to reach for each flag.</p>
 <p>Base columns (always present):
 <div class="highlight" id="guides-dump-export-__highlight_7"><pre><span></span><code><a id="guides-dump-export-__codelineno-6-1" name="__codelineno-6-1" href="#guides-dump-export-__codelineno-6-1"></a>chrom,pos,ref,alt,AC,AN,AF,AC_REF,n_eligible,N_HET,N_HOM_ALT,N_HEMI,N_HOM_REF,N_FAIL,N_NO_COVERAGE
 </code></pre></div></p>
-<p><code>AC_REF</code> is the number of reference alleles at the position, that is, <code>AN</code>
-minus the <code>AC</code> of every alt allele stored there, whatever its REF. Alleles
+<p><code>AC_REF</code> is the number of reference alleles at the position, that is, the
+alleles in <code>AN</code> not taken by any alt allele stored there, whatever its REF. Alleles
 whose row is left out of the dump are subtracted as well. <code>AC_REF</code> is the same
 on every row of a position, so each row holds both the allele frequency
 (<code>AC / AN</code>) and the reference frequency (<code>AC_REF / AN</code>). At a multi-allelic
@@ -5146,7 +5158,10 @@ when <code>AN(S)</code> is 0, which means that no sample in the selection has a 
 call at the position, and should be reported as unavailable rather than as 0.</p>
 <p>The identity <code>AN = AC_REF + ΣAC</code>, with <code>AC</code> summed over every allele stored at
 the position (including alleles that have no row in the dump), holds in every
-group and in any selection of groups.</p>
+group and in any selection of groups, except where a sample carries
+<a href="#getting-started-understanding-output-multi-allelic-sites">more ALT copies than chromosomes</a>.
+<code>AC_REF</code> can be summed over groups there too, so take it from its column rather
+than from <code>AN − ΣAC</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Common mistakes</p>
 <ul>
@@ -6627,7 +6642,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--build-memory</code></td>
 <td>TEXT</td>
 <td><code>2GB</code></td>
-<td>DuckDB memory limit per build worker</td>
+<td>Memory limit per build worker, with a unit. Less than <code>512MB</code> saves little in dense regions, and is slower. Genotypes that do not fit are <a href="#advanced-performance-memory-sizing">built in parts</a></td>
 </tr>
 <tr>
 <td><code>--tmp-dir</code></td>
@@ -7988,14 +8003,15 @@ two columns with the same name.</p>
 <a id="reference-python-api-__codelineno-31-11" name="__codelineno-31-11" href="#reference-python-api-__codelineno-31-11"></a>    <span class="n">N_HOM_REF</span><span class="p">:</span> <span class="nb">int</span>           <span class="c1"># Homozygous ref count (hemizygous for REF where haploid)</span>
 <a id="reference-python-api-__codelineno-31-12" name="__codelineno-31-12" href="#reference-python-api-__codelineno-31-12"></a>    <span class="n">N_FAIL</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Eligible samples with a failed call at the position (out of AC and AN)</span>
 <a id="reference-python-api-__codelineno-31-13" name="__codelineno-31-13" href="#reference-python-api-__codelineno-31-13"></a>    <span class="n">N_NO_COVERAGE</span><span class="p">:</span> <span class="nb">int</span>       <span class="c1"># Eligible samples whose tech lacks evidence (excluded from N_HOM_REF)</span>
-<a id="reference-python-api-__codelineno-31-14" name="__codelineno-31-14" href="#reference-python-api-__codelineno-31-14"></a>    <span class="n">AC_REF</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Reference alleles at the position (AN minus the AC of every ALT there)</span>
+<a id="reference-python-api-__codelineno-31-14" name="__codelineno-31-14" href="#reference-python-api-__codelineno-31-14"></a>    <span class="n">AC_REF</span><span class="p">:</span> <span class="nb">int</span>              <span class="c1"># Reference alleles at the position (alleles in AN not taken by any ALT there)</span>
 <a id="reference-python-api-__codelineno-31-15" name="__codelineno-31-15" href="#reference-python-api-__codelineno-31-15"></a>    <span class="n">AF_CI_LOW</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>  <span class="c1"># 95% Clopper-Pearson interval of AF (None unless ci=True)</span>
 <a id="reference-python-api-__codelineno-31-16" name="__codelineno-31-16" href="#reference-python-api-__codelineno-31-16"></a>    <span class="n">AF_CI_HIGH</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>
 <a id="reference-python-api-__codelineno-31-17" name="__codelineno-31-17" href="#reference-python-api-__codelineno-31-17"></a>    <span class="n">FAF95</span><span class="p">:</span> <span class="nb">float</span> <span class="o">|</span> <span class="kc">None</span>      <span class="c1"># Filtering AF at 95% confidence; 0 if AC &lt;= 1</span>
 </code></pre></div>
-<p><code>AC_REF</code> is the same for every allele of a position, so
-<code>AN == AC_REF + sum(AC of the position's alleles)</code>, and the reference frequency
-is <code>AC_REF / AN</code>. <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code> come last and default to
+<p><code>AC_REF</code> is the same for every allele of a position.
+<code>AN == AC_REF + sum(AC of the position's alleles)</code>, except where a sample carries
+<a href="#getting-started-understanding-output-multi-allelic-sites">more ALT copies than chromosomes</a>.
+The reference frequency is <code>AC_REF / AN</code>. <code>AF_CI_LOW</code>, <code>AF_CI_HIGH</code> and <code>FAF95</code> come last and default to
 <code>None</code>, so positional construction of <code>QueryResult</code> keeps working. They are also
 <code>None</code> when AN is 0.</p>
 <p>At a biallelic site the genotype categories partition the eligible samples:
@@ -8460,7 +8476,7 @@ every sample stored only in it.</p>
 <li><code>het_bitmap</code>: bit set iff the sample's genotype holds one copy of the ALT allele (<code>0/1</code>, or a haploid <code>1</code>) with <code>FILTER=PASS</code></li>
 <li><code>hom_bitmap</code>: bit set iff the sample's genotype holds two copies of the ALT allele (<code>1/1</code>) with <code>FILTER=PASS</code></li>
 <li>Ploidy is applied at query time: a haploid carrier, in either bitmap, has a single copy (see <a href="#advanced-ploidy-and-sex-chroms-genotype-counting">Genotype Counting</a>)</li>
-<li><code>fail_bitmap</code>: bit set iff the sample's call failed — a carrier whose call has <code>FILTER≠PASS</code>, a missing genotype (<code>./.</code>) at a failed site, or a genotype carrying more alleles than the sample's ploidy (such as <code>0/1</code> or <code>1/2</code> on chrX non-PAR or chrY in a male; see <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>). A sample set in the <code>fail_bitmap</code> of any allele at a position is left out of AC, and by default of AN, for every allele there</li>
+<li><code>fail_bitmap</code>: bit set iff the sample's call failed — a carrier whose call has <code>FILTER≠PASS</code>, a missing genotype (<code>./.</code>) at a failed site, or a genotype carrying more alleles than the sample's ploidy (such as <code>0/1</code> or <code>1/2</code> on chrX non-PAR or chrY in a male; SNVs and indels are counted apart, see <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>). A sample set in the <code>fail_bitmap</code> of any allele at a position is left out of AC, and by default of AN, for every allele there</li>
 <li><code>filtered_bitmap</code>, <code>quality_pass_bitmap</code>: see the Parquet schema above; both are empty unless the database was built with coverage-quality filters</li>
 </ul>
 <p>To deserialize in Python:
@@ -8497,7 +8513,7 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <h2 aria-level="3" id="reference-glossary-ac-allele-count">AC (Allele Count)</h2>
 <p>Number of copies of the alternate allele observed across eligible samples. A heterozygous carrier contributes 1; a homozygous alt carrier contributes 2; a carrier with a single copy of the locus (<a href="#reference-glossary-hemizygous">hemizygous</a>, or on chrM) contributes 1. See <a href="#getting-started-concepts-allele-frequency-ac-an-af">Key Concepts</a>.</p>
 <h2 aria-level="3" id="reference-glossary-ac_ref-reference-allele-count">AC_REF (Reference Allele Count)</h2>
-<p>Number of reference alleles at a position among the alleles counted in <a href="#reference-glossary-an-allele-number">AN</a>, that is, AN minus the AC of every alternate allele stored at the position, whatever its REF. It is the same for every allele of the position, so <code>AN = AC_REF + ΣAC</code>, and the reference frequency is <code>AC_REF / AN</code> — not <code>1 − AF</code> at a multi-allelic site. Samples counted in AN without a called genotype (<a href="#reference-glossary-n_no_coverage">N_NO_COVERAGE</a>, and failed calls under <code>--fail-as-ref</code>) count as reference. See <a href="#getting-started-understanding-output-multi-allelic-sites">Understanding Output</a>.</p>
+<p>Number of reference alleles at a position among the alleles counted in <a href="#reference-glossary-an-allele-number">AN</a>, that is, those not taken by any alternate allele stored at the position, whatever its REF. It is the same for every allele of the position. <code>AN = AC_REF + ΣAC</code>, except where a sample carries more ALT copies than chromosomes (as with a SNV and an indel at one position), and the reference frequency is <code>AC_REF / AN</code> — not <code>1 − AF</code> at a multi-allelic site. Samples counted in AN without a called genotype (<a href="#reference-glossary-n_no_coverage">N_NO_COVERAGE</a>, and failed calls under <code>--fail-as-ref</code>) count as reference. See <a href="#getting-started-understanding-output-multi-allelic-sites">Understanding Output</a>.</p>
 <h2 aria-level="3" id="reference-glossary-af_ci_low-af_ci_high">AF_CI_LOW, AF_CI_HIGH</h2>
 <p>Bounds of the 95 % Clopper-Pearson interval of AF, reported with <code>--ci</code>. See <a href="#getting-started-understanding-output-confidence-intervals-ci">Confidence Intervals</a>.</p>
 <hr />
@@ -8567,43 +8583,45 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <tr>
 <td><code>--build-memory</code></td>
 <td><code>2GB</code></td>
-<td>DuckDB memory limit per worker</td>
+<td>Memory limit per worker</td>
 </tr>
 </tbody>
 </table>
 <h3 aria-level="4" id="advanced-performance-memory-sizing">Memory Sizing</h3>
-<p>Each worker processes one 1-Mbp bucket independently. Memory usage depends on cohort size and variant density:</p>
+<p>Each worker builds one 1-Mbp bucket at a time. The genotypes in a bucket grow with the cohort and the variant density, but the memory of a worker hardly does: a bucket with more genotypes than fit is copied to a temporary file and built a few positions at a time, and the bitmaps already built also go to temporary files. The result is the same file.</p>
+<p>A part has up to 10 million genotypes, or fewer if <code>--build-memory</code> is under <code>2GB</code> (one per 200 bytes). The densest 1 Mbp of 100,000 simulated genomes has 147 million.</p>
 <table>
 <thead>
 <tr>
-<th>Cohort size</th>
-<th>Typical peak per worker</th>
+<th>Cohort (simulated genomes, chr22)</th>
+<th>Peak per worker</th>
+<th>Peak in total, 16 workers</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>1K samples</td>
-<td>~200 MB</td>
-</tr>
-<tr>
-<td>10K samples</td>
-<td>~500 MB</td>
-</tr>
-<tr>
-<td>50K samples</td>
-<td>~1–2 GB</td>
+<td>100K samples, default <code>--build-memory</code></td>
+<td>0.9 GB</td>
+<td>12 GB</td>
 </tr>
 </tbody>
 </table>
-<p>Set <code>--build-memory</code> to the expected peak plus 20% headroom. For WGS with dense variant regions, use <code>4GB</code> or higher.</p>
+<p>The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise <code>--build-memory</code> only if DuckDB reports <code>OutOfMemoryException</code>, which can happen if a single position has many millions of genotypes. On a machine with little memory, <code>512MB</code> also works, a little slower. Less than that saves little in dense regions, and is slower.</p>
+<p><code>--build-memory</code> needs a number and a unit: <code>512MB</code>, <code>2GB</code>, <code>1.5GiB</code>.</p>
+<p>Before the build, the ingested samples are merged into one file per chromosome in a single process, with a limit of 8 GB whatever <code>--build-memory</code> says.</p>
+<p>The temporary files are in <code>--tmp-dir</code>: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 6 GB with 16 workers, plus the bitmaps of each bucket, up to 2 GB per worker in the worst case with <code>--min-covered</code>).</p>
+<p><code>update-db</code> has no memory option and works in a single process:</p>
+<ul>
+<li><code>--add-samples</code> splits the genotypes of the new samples in the same way. Adding 1,000 samples to 10,000 took 2.4 GB, and adding 5,000 to 1,000 about the same.</li>
+<li><code>--remove-samples</code> and <code>--compact</code> load each 1-Mbp file whole, so their memory does grow with the cohort: about 1.8 GB with 10,000 samples of two kits and <code>--min-covered</code>. There the bitmap of samples without coverage takes up to 8 KB per variant and 65,536 samples.</li>
+</ul>
 <h3 aria-level="4" id="advanced-performance-thread-scaling">Thread Scaling</h3>
 <p>All 1-Mbp buckets across all chromosomes are discovered upfront and distributed to workers. With 52 cores and 2,500 buckets, all cores can run concurrently:</p>
 <div class="highlight" id="advanced-performance-__highlight_1"><pre><span></span><code><a id="advanced-performance-__codelineno-0-1" name="__codelineno-0-1" href="#advanced-performance-__codelineno-0-1"></a>afquery<span class="w"> </span>create-db<span class="w"> </span><span class="se">\</span>
 <a id="advanced-performance-__codelineno-0-2" name="__codelineno-0-2" href="#advanced-performance-__codelineno-0-2"></a><span class="w">  </span>--manifest<span class="w"> </span>manifest.tsv<span class="w"> </span><span class="se">\</span>
 <a id="advanced-performance-__codelineno-0-3" name="__codelineno-0-3" href="#advanced-performance-__codelineno-0-3"></a><span class="w">  </span>--output-dir<span class="w"> </span>./db/<span class="w"> </span><span class="se">\</span>
 <a id="advanced-performance-__codelineno-0-4" name="__codelineno-0-4" href="#advanced-performance-__codelineno-0-4"></a><span class="w">  </span>--genome-build<span class="w"> </span>GRCh38<span class="w"> </span><span class="se">\</span>
-<a id="advanced-performance-__codelineno-0-5" name="__codelineno-0-5" href="#advanced-performance-__codelineno-0-5"></a><span class="w">  </span>--build-threads<span class="w"> </span><span class="m">52</span><span class="w"> </span><span class="se">\</span>
-<a id="advanced-performance-__codelineno-0-6" name="__codelineno-0-6" href="#advanced-performance-__codelineno-0-6"></a><span class="w">  </span>--build-memory<span class="w"> </span>4GB
+<a id="advanced-performance-__codelineno-0-5" name="__codelineno-0-5" href="#advanced-performance-__codelineno-0-5"></a><span class="w">  </span>--build-threads<span class="w"> </span><span class="m">52</span>
 </code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Worker capping</p>
@@ -8652,16 +8670,16 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 </tbody>
 </table>
 <p>Scaling is near-linear up to ~32 cores; beyond that, disk I/O contention limits further gains.</p>
-<p>Total RAM required: <code>build_threads × build_memory</code></p>
-<div class="highlight" id="advanced-performance-__highlight_2"><pre><span></span><code><a id="advanced-performance-__codelineno-1-1" name="__codelineno-1-1" href="#advanced-performance-__codelineno-1-1"></a><span class="c1"># 16 threads × 2GB = 32 GB peak</span>
-<a id="advanced-performance-__codelineno-1-2" name="__codelineno-1-2" href="#advanced-performance-__codelineno-1-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span><span class="w"> </span>--build-memory<span class="w"> </span>2GB
+<p>RAM required, at most: <code>build_threads × build_memory</code>, or 8 GB if that is more. Small cohorts need much less.</p>
+<div class="highlight" id="advanced-performance-__highlight_2"><pre><span></span><code><a id="advanced-performance-__codelineno-1-1" name="__codelineno-1-1" href="#advanced-performance-__codelineno-1-1"></a><span class="c1"># 16 threads × 2GB = up to 32 GB</span>
+<a id="advanced-performance-__codelineno-1-2" name="__codelineno-1-2" href="#advanced-performance-__codelineno-1-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span>
 <a id="advanced-performance-__codelineno-1-3" name="__codelineno-1-3" href="#advanced-performance-__codelineno-1-3"></a>
-<a id="advanced-performance-__codelineno-1-4" name="__codelineno-1-4" href="#advanced-performance-__codelineno-1-4"></a><span class="c1"># 8 threads × 4GB = 32 GB peak (better for dense WGS)</span>
-<a id="advanced-performance-__codelineno-1-5" name="__codelineno-1-5" href="#advanced-performance-__codelineno-1-5"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
+<a id="advanced-performance-__codelineno-1-4" name="__codelineno-1-4" href="#advanced-performance-__codelineno-1-4"></a><span class="c1"># 16 threads × 1GB = up to 16 GB</span>
+<a id="advanced-performance-__codelineno-1-5" name="__codelineno-1-5" href="#advanced-performance-__codelineno-1-5"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span><span class="w"> </span>--build-memory<span class="w"> </span>1GB
 </code></pre></div>
 <h3 aria-level="4" id="advanced-performance-ingest-phase">Ingest Phase</h3>
 <p>The <code>--threads</code> option (distinct from <code>--build-threads</code>) controls VCF parsing parallelism. It uses <code>ProcessPoolExecutor</code>, each process reading one sample at a time. Set to the number of I/O-bound cores available. It also limits the later phases: the build never runs more than <code>--threads</code> workers, whatever <code>--build-threads</code> says.</p>
-<div class="highlight" id="advanced-performance-__highlight_3"><pre><span></span><code><a id="advanced-performance-__codelineno-2-1" name="__codelineno-2-1" href="#advanced-performance-__codelineno-2-1"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--threads<span class="w"> </span><span class="m">32</span><span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
+<div class="highlight" id="advanced-performance-__highlight_3"><pre><span></span><code><a id="advanced-performance-__codelineno-2-1" name="__codelineno-2-1" href="#advanced-performance-__codelineno-2-1"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--threads<span class="w"> </span><span class="m">32</span><span class="w"> </span>--build-threads<span class="w"> </span><span class="m">16</span>
 </code></pre></div>
 <hr />
 <h2 aria-level="3" id="advanced-performance-query-phase">Query Phase</h2>
@@ -8775,7 +8793,8 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <li><strong>No full chromosome load</strong>: DuckDB reads only the specific rows matching the query position</li>
 <li><strong>Capture index</strong>: one small interval tree per WES technology loaded at <code>Database.__init__</code></li>
 </ul>
-<p>Typical query-time RAM: &lt; 500 MB regardless of cohort size.</p>
+<p>Typical query-time RAM: &lt; 500 MB regardless of cohort size, with a few capture kits.</p>
+<p>Time and memory grow with the number of technologies and the size of their BEDs, most of all in <code>annotate</code> and <code>dump</code>, where each worker process loads every capture index. Thousands of BEDs the size of an exome, as with one BED per sample, can need hundreds of GB. Use one technology per capture kit, and fewer <code>--threads</code> if memory runs short.</p>
 <hr />
 <h2 aria-level="3" id="advanced-performance-profiling">Profiling</h2>
 <p>Enable verbose output to see per-step timings (available on <code>annotate</code>, <code>dump</code>, <code>create-db</code>, and <code>update-db</code>):</p>
@@ -9339,10 +9358,16 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <p>Ploidy comes from each sample's sex and the position, not from how the VCF writes the genotype. A male carrier on chrX non-PAR or chrY counts as one allele whether its GT is written haploid (<code>1</code>) or diploid (<code>1/1</code>): both name a single allele. A call that names more alleles than the sample has cannot be counted that way:</p>
 <ul>
 <li>on chrX non-PAR or chrY in a male, a call naming two different alleles: a heterozygous call (<code>0/1</code>) or two ALT alleles (<code>1/2</code>). A male has a single copy there, so REF and ALT cannot both be his genotype; such a call usually comes from mis-mapped reads or contamination, and a 47,XXY sample registered as male shows it genuinely;</li>
-<li>on chrM, two different ALT alleles (<code>1/2</code>). A <code>0/1</code> call on chrM is not inconsistent: it is heteroplasmy, a mix of mtDNA copies, and the sample is a carrier (see <a href="#advanced-ploidy-and-sex-chroms-chrm_1">chrM</a>);</li>
-<li>on a diploid position, more than two copies across the records at that position (e.g. <code>1/1</code> for one ALT and <code>0/1</code> for another), or the same variant repeated with a different number of copies (<code>0/0</code>, <code>0/1</code> and <code>1/1</code> all differ);</li>
-<li>on a haploid position, the same variant repeated as carried and as not carried (<code>1</code> and <code>0</code>).</li>
+<li>on chrM, two different ALT alleles (<code>1/2</code>, or <code>0/1</code> for one ALT and <code>1</code> for another). A <code>0/1</code> call on its own on chrM is not inconsistent: it is heteroplasmy, a mix of mtDNA copies, and the sample is a carrier (see <a href="#advanced-ploidy-and-sex-chroms-chrm_1">chrM</a>);</li>
+<li>on a diploid position, more than two copies across the records at that position (e.g. <code>1/1</code> for one SNV and <code>0/1</code> for another), or the same variant repeated with a different number of copies (<code>0/0</code>, <code>0/1</code> and <code>1/1</code> all differ);</li>
+<li>on a haploid position, two different SNVs in separate records (<code>1</code> and <code>1</code>), or the same variant repeated as carried and as not carried (<code>1</code> and <code>0</code>).</li>
 </ul>
+<p>SNVs and indels are counted apart. An indel is written from the base before the change, so a SNV of that base and an indel that starts there have the same position and can lie on the same chromosome. Each kind may therefore reach the ploidy: a diploid sample with <code>1/1</code> for the SNV and <code>0/1</code> for the indel is accepted, and so is a male with <code>1</code> for both on chrX. Both alleles count in their own AC. Substitutions, that is, ALTs as long as their REF (SNVs and MNVs), are one kind, and the rest are the other. In a haploid sample this applies only to complete calls of a single allele: a <code>1/2</code> call of a SNV and an indel says that they are on different copies, so it still fails there, also when it is split into <code>1/.</code> and <code>./1</code>. In a diploid sample, a call that names three or more alleles (<code>1/1/2</code>) puts them all on different copies, so SNVs and indels are added up and it fails.</p>
+<p>Only the lengths of REF and ALT are compared, so AFQuery does not check that the two alleles fit on one chromosome. A few accepted pairs do not as they are written, such as <code>C&gt;T</code> and <code>C&gt;TT</code>, where the second also replaces the shared base, or an MNV and a deletion of one of its bases.</p>
+<div class="admonition warning">
+<p class="admonition-title">Samples ingested with afquery 0.9.0 or earlier</p>
+<p>Those versions counted SNVs and indels together, so a sample with, for example, <code>1/1</code> for a SNV and <code>0/1</code> for an indel at the same position was recorded as a failed call for both. This usually lowers the AF of both alleles, by a lot if the two are common. The original genotypes are not stored, so neither upgrading nor <code>update-db</code> corrects those samples: <a href="#guides-create-database">create the database again</a> from the VCFs. Samples added with a later version follow the new rule even in an old database, which then mixes both. If <code>create-db</code> was interrupted with an earlier version, restart it with <code>--force</code> rather than resuming it.</p>
+</div>
 <p><code>create-db</code> and <code>update-db --add-samples</code> record every call of the sample at such a position as a failed call, so it counts in <code>N_FAIL</code> and is left out of AC and AN (counted as hom-ref with <code>--fail-as-ref</code>), and log a warning naming the sample and the positions.</p>
 <p>A cohort called in diploid mode on the sex chromosomes therefore shows male <code>N_FAIL</code> at chrX positions where the caller saw both alleles in a male. That is the intended reading, the one gnomAD applies too: those genotypes are unknown, not hom-ref and not carriers. Do not rewrite them with <code>bcftools +fixploidy</code> beforehand; it keeps the first allele of each call (<code>0/1</code> becomes <code>0</code>), which turns them into hom-ref without a trace (see <a href="#getting-started-preprocessing-ploidy-of-sex-chromosomes-and-chrm">Preprocessing</a>).</p>
 <hr />
@@ -9373,8 +9398,8 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <ul>
 <li>a call carrying the ALT allele with <code>FILTER</code> other than <code>PASS</code> or <code>.</code>;</li>
 <li>a missing genotype (<code>./.</code>) at a site that failed a filter;</li>
-<li>calls that carry more alleles than the sample has at the position, such as a heterozygous call (<code>0/1</code>) or two ALT alleles (<code>1/2</code>) on chrX non-PAR or chrY in a male. These are detected when the VCF is ingested, which logs a warning (see <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>); or</li>
-<li>the same variant (same REF and ALT) repeated with different genotypes, such as <code>0/1</code> and <code>1/1</code>, or <code>0/0</code> and <code>0/1</code>, since there is no telling which is right. It logs the same warning. Repeated records that agree count once, and records with different ALTs, as in a split multi-allelic site, are not repeats. <a href="#getting-started-preprocessing"><code>normalize_vcf.sh</code></a> keeps only the first record of a repeated variant, so nothing is left to compare in its output.</li>
+<li>calls that carry more alleles than the sample has at the position, such as a heterozygous call (<code>0/1</code>) or two ALT alleles (<code>1/2</code>) on chrX non-PAR or chrY in a male. SNVs and indels are counted apart, because both can usually lie on one chromosome. These are detected when the VCF is ingested, which logs a warning (see <a href="#advanced-ploidy-and-sex-chroms-genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>); or</li>
+<li>the same variant (same REF and ALT) repeated with different genotypes, such as <code>0/1</code> and <code>1/1</code>, or <code>0/0</code> and <code>0/1</code>, since there is no telling which is right. It logs the same warning. Repeated records that agree count once, and records with different ALTs, as in a split multi-allelic site, are not repeats. <a href="#getting-started-preprocessing"><code>normalize_vcf.sh</code></a> leaves repeated records in its output, so that they can be compared here.</li>
 </ul>
 <p>These samples are stored in the variant's <code>fail_bitmap</code> and reported as <code>N_FAIL</code>. A homozygous-reference call (<code>0/0</code>) is never stored, so at a failed site it would count as hom-ref; <a href="#getting-started-preprocessing"><code>normalize_vcf.sh</code></a> avoids this by masking every genotype at a failed site as missing.</p>
 <hr />
@@ -9386,7 +9411,7 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 <li>is counted in <strong>N_FAIL</strong>, which therefore has the same value on every line of a multi-allelic site;</li>
 <li>stays in <strong>n_eligible</strong>, so <code>N_HET + N_HOM_ALT + N_HEMI + N_HOM_REF + N_FAIL + N_NO_COVERAGE</code> still accounts for every eligible sample (see <a href="#getting-started-understanding-output-multi-allelic-sites">Multi-allelic sites</a> for the one exception).</li>
 </ul>
-<p>Leaving failed calls out of AN keeps AF an estimate over the genotypes that were actually observed. At every position, AN equals the reference alleles plus the AC of all its ALT alleles.</p>
+<p>Leaving failed calls out of AN keeps AF an estimate over the genotypes that were actually observed. At every position, AN equals the reference alleles plus the AC of all its ALT alleles, except where a sample carries <a href="#getting-started-understanding-output-multi-allelic-sites">more ALT copies than chromosomes</a>.</p>
 <div class="highlight" id="advanced-filter-pass-tracking-__highlight_1"><pre><span></span><code><a id="advanced-filter-pass-tracking-__codelineno-0-1" name="__codelineno-0-1" href="#advanced-filter-pass-tracking-__codelineno-0-1"></a>afquery<span class="w"> </span>query<span class="w"> </span>--db<span class="w"> </span>./db/<span class="w"> </span>--locus<span class="w"> </span>chr1:925952
 </code></pre></div>
 <div class="highlight" id="advanced-filter-pass-tracking-__highlight_2"><pre><span></span><code><a id="advanced-filter-pass-tracking-__codelineno-1-1" name="__codelineno-1-1" href="#advanced-filter-pass-tracking-__codelineno-1-1"></a>chr1:925952 G&gt;A  AC=142  AN=2728  AF=0.0521  AC_REF=2586  n_eligible=1371  N_HET=138  N_HOM_ALT=2  N_HEMI=0  N_HOM_REF=1224  N_FAIL=7  N_NO_COVERAGE=0
@@ -9401,7 +9426,7 @@ Not <code>CAST(pos / 1000000 AS BIGINT)</code> — the <code>/</code> operator d
 </code></pre></div>
 <div class="highlight" id="advanced-filter-pass-tracking-__highlight_4"><pre><span></span><code><a id="advanced-filter-pass-tracking-__codelineno-3-1" name="__codelineno-3-1" href="#advanced-filter-pass-tracking-__codelineno-3-1"></a>chr1:925952 G&gt;A  AC=142  AN=2742  AF=0.0518  AC_REF=2600  n_eligible=1371  N_HET=138  N_HOM_ALT=2  N_HEMI=0  N_HOM_REF=1224  N_FAIL=7  N_NO_COVERAGE=0
 </code></pre></div>
-<p>Because every failed sample is then treated as a non-carrier, the AF is never higher than the default one, which makes it a conservative lower estimate when a site has many failures. Their alleles are counted as reference in <code>AC_REF</code>, so <code>AN = AC_REF + ΣAC</code> still holds, but <code>AC_REF</code> then includes alleles that were never called reference. A sample whose call failed for one allele of a multi-allelic position is failed for all of them, so a confirmed ALT call of that sample at the same position is also counted as reference.</p>
+<p>Because every failed sample is then treated as a non-carrier, the AF is never higher than the default one, which makes it a conservative lower estimate when a site has many failures. Their alleles are counted as reference in <code>AC_REF</code>, so the relation between <code>AN</code>, <code>AC_REF</code> and AC does not change, but <code>AC_REF</code> then includes alleles that were never called reference. A sample whose call failed for one allele of a multi-allelic position is failed for all of them, so a confirmed ALT call of that sample at the same position is also counted as reference.</p>
 <hr />
 <h2 aria-level="3" id="advanced-filter-pass-tracking-finding-the-failed-samples">Finding the failed samples</h2>
 <p><code>afquery variant-info</code> lists each sample with a failed call at the position as genotype <code>alt</code> with filter <code>FAIL</code>, along with its technology and phenotypes. This shows whether failures cluster in one technology or sample group. See <a href="#guides-variant-info">Variant Info</a>.</p>
@@ -10356,7 +10381,7 @@ With <code>--exclude-no-coverage</code>, the technologies failing any of these c
 <hr />
 <h2 aria-level="3" id="faq-what-is-the-maximum-cohort-size">What is the maximum cohort size?</h2>
 <p>AFQuery has been tested with up to 50,000 samples. Bitmap operations remain fast at this scale because Roaring Bitmaps are highly compressed for sparse data. At 50K samples, a typical variant bitmap is ~64 KB.</p>
-<p>For cohorts larger than 50K, performance should remain sub-second for point queries, but build-phase memory requirements scale with cohort size. See <a href="#advanced-performance">Performance Tuning</a> and <a href="#advanced-benchmarking">Benchmarking</a> to measure latency on your own database.</p>
+<p>For cohorts larger than 50K, performance should remain sub-second for point queries, and build-phase memory hardly grows with the cohort, though time and temporary disk space do. See <a href="#advanced-performance">Performance Tuning</a> and <a href="#advanced-benchmarking">Benchmarking</a> to measure latency on your own database.</p>
 <hr />
 <h2 aria-level="3" id="faq-is-grch37hg19-supported">Is GRCh37/hg19 supported?</h2>
 <p>Yes. Both GRCh37 and GRCh38 are supported. Specify at database creation:</p>
@@ -10445,7 +10470,7 @@ log reports which ones it dropped.</p>
 <li><strong>Not a genotype store</strong>: AFQuery stores genotype summaries as bitmaps, not raw FORMAT fields. Use <code>variant-info</code> to list carriers and their genotype class (het/hom/hemi) at a specific position; for full per-sample VCF fields (GQ, DP, AD, etc.), consult the source VCFs.</li>
 <li><strong>No statistical genetics</strong>: AFQuery does not compute Hardy-Weinberg equilibrium, population stratification, or other statistical genetics metrics.</li>
 <li><strong>Batch queries</strong>: The <code>--from-file</code> batch mode supports variants across multiple chromosomes in a single call. Point queries (<code>--locus</code>) and region queries (<code>--region</code>) target a single position or range; for multi-position multi-chromosome lookups, use <code>--from-file</code>.</li>
-<li><strong>Cohort size limit</strong>: Performance at &gt;100K samples has not been validated. Memory requirements for the build phase scale with cohort size.</li>
+<li><strong>Cohort size limit</strong>: Performance at &gt;100K samples has not been validated. The temporary disk space of the build phase scales with cohort size.</li>
 </ul>
 <hr />
 <h3 aria-level="4" id="faq-why-does-create-db-abort-with-bed-file-not-found">Why does <code>create-db</code> abort with "BED file not found"?</h3>
@@ -10464,16 +10489,17 @@ the run aborts immediately — before any VCF ingestion begins — with:</p>
 <hr />
 <h2 aria-level="3" id="troubleshooting-create-db-runs-out-of-memory">create-db Runs Out of Memory</h2>
 <p><strong>Symptom:</strong> <code>create-db</code> fails with <code>MemoryError</code>, <code>Out of memory</code>, or a DuckDB <code>Not enough memory to store</code> error.</p>
-<p><strong>Cause:</strong> The per-worker DuckDB memory limit is too low for your cohort size or variant density.</p>
+<p><strong>Cause:</strong> Usually, all the workers together need more memory than the machine has: up to <code>--build-threads</code> × <code>--build-memory</code>, by default all CPUs × 2 GB. The size of the cohort is rarely the cause, because a worker splits the genotypes that do not fit in <code>--build-memory</code>.</p>
 <p><strong>Fix:</strong></p>
 <ul>
-<li>Lower the number of parallel build workers: <code>--build-threads 4</code></li>
-<li>Increase per-worker memory: <code>--build-memory 4GB</code></li>
-<li>Both together keep total RAM the same with fewer concurrent workers</li>
+<li>If a worker was killed, lower the number of parallel build workers: <code>--build-threads 4</code></li>
+<li>If the error is a DuckDB <code>OutOfMemoryException</code>, increase per-worker memory: <code>--build-memory 4GB</code></li>
 </ul>
 <div class="highlight" id="troubleshooting-__highlight_1"><pre><span></span><code><a id="troubleshooting-__codelineno-0-1" name="__codelineno-0-1" href="#troubleshooting-__codelineno-0-1"></a><span class="c1"># Instead of default (all CPUs × 2GB)</span>
-<a id="troubleshooting-__codelineno-0-2" name="__codelineno-0-2" href="#troubleshooting-__codelineno-0-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
+<a id="troubleshooting-__codelineno-0-2" name="__codelineno-0-2" href="#troubleshooting-__codelineno-0-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span>
 </code></pre></div>
+<p>Run the same command again to resume: the buckets already built are kept.</p>
+<p>Up to v0.9.0 the genotypes were not split, so cohorts of 100,000 genomes needed <code>--build-memory 8GB</code> and up to 15 GB per worker.</p>
 <p>See <a href="#advanced-performance">Performance Tuning</a> for sizing guidance.</p>
 <hr />
 <h2 aria-level="3" id="troubleshooting-query-returns-an0">Query Returns AN=0</h2>
@@ -10589,7 +10615,8 @@ the run aborts immediately — before any VCF ingestion begins — with:</p>
 <hr />
 <h2 aria-level="3" id="troubleshooting-n_fail-at-a-position-whose-calls-are-all-pass">N_FAIL at a position whose calls are all PASS</h2>
 <p><strong>Cause:</strong> The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also <code>0/0</code> and <code>0/1</code>, which used to count as a carrier). The build log names the samples and positions.</p>
-<p><strong>Fix:</strong> Keep the right record in the VCF and rebuild the database. See <a href="#advanced-filter-pass-tracking-what-counts-as-a-failed-call">What counts as a failed call</a>.</p>
+<p>A database built with 0.9.0 or earlier also shows it where a sample carries a SNV and an indel that start at the same position, with more than two copies in all (or both in a haploid sample). Later versions accept that genotype, because both can usually lie on one chromosome.</p>
+<p><strong>Fix:</strong> Keep the right record in the VCF and rebuild the database. For a SNV and an indel, the VCF needs no change: rebuild with a version later than 0.9.0. <code>update-db</code> does not correct the samples already stored. See <a href="#advanced-filter-pass-tracking-what-counts-as-a-failed-call">What counts as a failed call</a>.</p>
 <hr />
 <h2 aria-level="3" id="troubleshooting-carriers-missing-at-records-with-or-non_ref">Carriers missing at records with <code>*</code>, <code>&lt;*&gt;</code> or <code>&lt;NON_REF&gt;</code></h2>
 <p><strong>Cause:</strong> Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. <code>A</code> to <code>C,*</code>) was skipped entirely. So was one with <code>SVTYPE</code> and any other ALT next to the SNV.</p>

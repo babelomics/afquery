@@ -1024,6 +1024,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#samples-stored-by-an-earlier-version" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Samples stored by an earlier version
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#padding-of-new-samples" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2374,6 +2385,8 @@
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--add-samples<span class="w"> </span>new_samples.tsv<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>--bed-dir<span class="w"> </span>./beds/
 </code></pre></div>
+<h3 id="samples-stored-by-an-earlier-version">Samples stored by an earlier version</h3>
+<p><code>update-db</code> does not read again the VCFs of the samples already in the database, so they keep the genotypes that the version that ingested them recorded. In particular, 0.9.0 and earlier recorded as failed the samples with a SNV and an indel at the same position and more copies in all than their ploidy. To correct them, <a href="../create-database/">create the database again</a> (see <a href="../../advanced/ploidy-and-sex-chroms/#genotypes-inconsistent-with-ploidy">Genotypes inconsistent with ploidy</a>).</p>
 <h3 id="padding-of-new-samples">Padding of new samples</h3>
 <p>The new manifest may have a <a href="../manifest-format/#padding-capture-regions"><code>padding_bp</code></a> column:</p>
 <ul>

@@ -2332,7 +2332,7 @@
 <tr>
 <td><strong>AC_REF</strong></td>
 <td>int</td>
-<td>Reference allele count — the alleles in AN not taken by any ALT allele stored at this position (<code>AN</code> minus the AC of every ALT there, whatever its REF). It is the same on every line of a position and equals <code>AN − AC</code> at a biallelic site. The reference frequency is <code>AC_REF / AN</code> (see <a href="#multi-allelic-sites">Multi-allelic sites</a>)</td>
+<td>Reference allele count — the alleles in AN not taken by any ALT allele stored at this position (whatever its REF). It is the same on every line of a position and equals <code>AN − AC</code> at a biallelic site. The reference frequency is <code>AC_REF / AN</code> (see <a href="#multi-allelic-sites">Multi-allelic sites</a>)</td>
 </tr>
 <tr>
 <td><strong>N_HET</strong></td>
@@ -2472,10 +2472,16 @@ reference for this allele, so it appears in none of <code>N_HET</code>, <code>N_
 number of such samples. AC, AN and AF are not affected.</p>
 <p>AN, <code>AC_REF</code> and <code>N_FAIL</code> describe the position, so they are the same on every
 line of a multi-allelic site, and AN equals <code>AC_REF</code> plus the AC of all its ALT
-alleles. A sample with a failed call for any of the alleles is counted in
-<code>N_FAIL</code> on every line. Sites are defined by position whatever the REF of their
+alleles, with one exception below. A sample with a failed call for any of the
+alleles is counted in <code>N_FAIL</code> on every line. Sites are defined by position whatever the REF of their
 alleles, so after normalization an insertion, a deletion and a SNV starting at
 the same position share AN, <code>AC_REF</code> and <code>N_FAIL</code>.</p>
+<p>A SNV and an indel at one position can be on the same chromosome, which then
+adds one to the AC of each but one to AN. AFQuery does not store the phase, so it
+takes each ALT copy to be on a different chromosome while the sample has enough
+of them. A sample with more ALT copies than chromosomes, such as <code>1/1</code> for the SNV
+and <code>0/1</code> for the indel, has no reference allele. Where there are such samples, <code>AC_REF</code>
+plus the AC of all the ALT alleles is more than AN.</p>
 <p>The reference frequency is therefore <code>AC_REF / AN</code>, not <code>1 − AF</code>. With AN=16,
 a deletion with AC=4 and an insertion with AC=2 at one position, <code>AC_REF</code> is 10
 and the reference frequency 0.625, while <code>1 − AF</code> gives 0.75 and 0.875.
@@ -2557,7 +2563,7 @@ both lines.</p>
 <tr>
 <td><code>AFQUERY_AC_REF</code></td>
 <td>1 (per site)</td>
-<td>Reference allele count — <code>AFQUERY_AN</code> minus the AC of every ALT allele stored at the position, including alleles the record does not list</td>
+<td>Reference allele count — the alleles in <code>AFQUERY_AN</code> not taken by any ALT allele stored at the position, including alleles the record does not list</td>
 </tr>
 <tr>
 <td><code>AFQUERY_N_HET</code></td>

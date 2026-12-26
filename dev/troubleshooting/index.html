@@ -2296,16 +2296,17 @@
 <hr />
 <h2 id="create-db-runs-out-of-memory">create-db Runs Out of Memory</h2>
 <p><strong>Symptom:</strong> <code>create-db</code> fails with <code>MemoryError</code>, <code>Out of memory</code>, or a DuckDB <code>Not enough memory to store</code> error.</p>
-<p><strong>Cause:</strong> The per-worker DuckDB memory limit is too low for your cohort size or variant density.</p>
+<p><strong>Cause:</strong> Usually, all the workers together need more memory than the machine has: up to <code>--build-threads</code> × <code>--build-memory</code>, by default all CPUs × 2 GB. The size of the cohort is rarely the cause, because a worker splits the genotypes that do not fit in <code>--build-memory</code>.</p>
 <p><strong>Fix:</strong></p>
 <ul>
-<li>Lower the number of parallel build workers: <code>--build-threads 4</code></li>
-<li>Increase per-worker memory: <code>--build-memory 4GB</code></li>
-<li>Both together keep total RAM the same with fewer concurrent workers</li>
+<li>If a worker was killed, lower the number of parallel build workers: <code>--build-threads 4</code></li>
+<li>If the error is a DuckDB <code>OutOfMemoryException</code>, increase per-worker memory: <code>--build-memory 4GB</code></li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Instead of default (all CPUs × 2GB)</span>
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span><span class="w"> </span>--build-memory<span class="w"> </span>4GB
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>afquery<span class="w"> </span>create-db<span class="w"> </span>...<span class="w"> </span>--build-threads<span class="w"> </span><span class="m">8</span>
 </code></pre></div>
+<p>Run the same command again to resume: the buckets already built are kept.</p>
+<p>Up to v0.9.0 the genotypes were not split, so cohorts of 100,000 genomes needed <code>--build-memory 8GB</code> and up to 15 GB per worker.</p>
 <p>See <a href="../advanced/performance/">Performance Tuning</a> for sizing guidance.</p>
 <hr />
 <h2 id="query-returns-an0">Query Returns AN=0</h2>
@@ -2421,7 +2422,8 @@
 <hr />
 <h2 id="n_fail-at-a-position-whose-calls-are-all-pass">N_FAIL at a position whose calls are all PASS</h2>
 <p><strong>Cause:</strong> The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also <code>0/0</code> and <code>0/1</code>, which used to count as a carrier). The build log names the samples and positions.</p>
-<p><strong>Fix:</strong> Keep the right record in the VCF and rebuild the database. See <a href="../advanced/filter-pass-tracking/#what-counts-as-a-failed-call">What counts as a failed call</a>.</p>
+<p>A database built with 0.9.0 or earlier also shows it where a sample carries a SNV and an indel that start at the same position, with more than two copies in all (or both in a haploid sample). Later versions accept that genotype, because both can usually lie on one chromosome.</p>
+<p><strong>Fix:</strong> Keep the right record in the VCF and rebuild the database. For a SNV and an indel, the VCF needs no change: rebuild with a version later than 0.9.0. <code>update-db</code> does not correct the samples already stored. See <a href="../advanced/filter-pass-tracking/#what-counts-as-a-failed-call">What counts as a failed call</a>.</p>
 <hr />
 <h2 id="carriers-missing-at-records-with-or-non_ref">Carriers missing at records with <code>*</code>, <code>&lt;*&gt;</code> or <code>&lt;NON_REF&gt;</code></h2>
 <p><strong>Cause:</strong> Before 0.9.0, a record not split by allele with one of these ALTs next to a SNV (e.g. <code>A</code> to <code>C,*</code>) was skipped entirely. So was one with <code>SVTYPE</code> and any other ALT next to the SNV.</p>

@@ -2276,7 +2276,7 @@
 <td><code>AFQUERY_AC_REF</code></td>
 <td>Integer</td>
 <td>1 (per site)</td>
-<td>Reference allele count (<code>AFQUERY_AN</code> minus the AC of every ALT allele stored in the database at the position, including alleles absent from the input record). The reference frequency is <code>AFQUERY_AC_REF / AFQUERY_AN</code>. It is not <code>1 − AFQUERY_AF</code> at a multi-allelic site, nor <code>AN − ΣAFQUERY_AC</code> when the record does not list every stored allele. Not written when no sample is eligible, in which case only <code>AFQUERY_AN=0</code> is</td>
+<td>Reference allele count (the alleles in <code>AFQUERY_AN</code> not taken by any ALT allele stored in the database at the position, including alleles absent from the input record). The reference frequency is <code>AFQUERY_AC_REF / AFQUERY_AN</code>. It is not <code>1 − AFQUERY_AF</code> at a multi-allelic site, nor <code>AN − ΣAFQUERY_AC</code> when the record does not list every stored allele. Not written when no sample is eligible, in which case only <code>AFQUERY_AN=0</code> is</td>
 </tr>
 <tr>
 <td><code>AFQUERY_N_HET</code></td>

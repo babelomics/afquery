@@ -2253,7 +2253,10 @@ when <code>AN(S)</code> is 0, which means that no sample in the selection has a 
 call at the position, and should be reported as unavailable rather than as 0.</p>
 <p>The identity <code>AN = AC_REF + ΣAC</code>, with <code>AC</code> summed over every allele stored at
 the position (including alleles that have no row in the dump), holds in every
-group and in any selection of groups.</p>
+group and in any selection of groups, except where a sample carries
+<a href="../../getting-started/understanding-output/#multi-allelic-sites">more ALT copies than chromosomes</a>.
+<code>AC_REF</code> can be summed over groups there too, so take it from its column rather
+than from <code>AN − ΣAC</code>.</p>
 <div class="admonition warning">
 <p class="admonition-title">Common mistakes</p>
 <ul>

@@ -2392,7 +2392,7 @@
 <hr />
 <h2 id="what-is-the-maximum-cohort-size">What is the maximum cohort size?</h2>
 <p>AFQuery has been tested with up to 50,000 samples. Bitmap operations remain fast at this scale because Roaring Bitmaps are highly compressed for sparse data. At 50K samples, a typical variant bitmap is ~64 KB.</p>
-<p>For cohorts larger than 50K, performance should remain sub-second for point queries, but build-phase memory requirements scale with cohort size. See <a href="../advanced/performance/">Performance Tuning</a> and <a href="../advanced/benchmarking/">Benchmarking</a> to measure latency on your own database.</p>
+<p>For cohorts larger than 50K, performance should remain sub-second for point queries, and build-phase memory hardly grows with the cohort, though time and temporary disk space do. See <a href="../advanced/performance/">Performance Tuning</a> and <a href="../advanced/benchmarking/">Benchmarking</a> to measure latency on your own database.</p>
 <hr />
 <h2 id="is-grch37hg19-supported">Is GRCh37/hg19 supported?</h2>
 <p>Yes. Both GRCh37 and GRCh38 are supported. Specify at database creation:</p>
@@ -2481,7 +2481,7 @@ log reports which ones it dropped.</p>
 <li><strong>Not a genotype store</strong>: AFQuery stores genotype summaries as bitmaps, not raw FORMAT fields. Use <code>variant-info</code> to list carriers and their genotype class (het/hom/hemi) at a specific position; for full per-sample VCF fields (GQ, DP, AD, etc.), consult the source VCFs.</li>
 <li><strong>No statistical genetics</strong>: AFQuery does not compute Hardy-Weinberg equilibrium, population stratification, or other statistical genetics metrics.</li>
 <li><strong>Batch queries</strong>: The <code>--from-file</code> batch mode supports variants across multiple chromosomes in a single call. Point queries (<code>--locus</code>) and region queries (<code>--region</code>) target a single position or range; for multi-position multi-chromosome lookups, use <code>--from-file</code>.</li>
-<li><strong>Cohort size limit</strong>: Performance at &gt;100K samples has not been validated. Memory requirements for the build phase scale with cohort size.</li>
+<li><strong>Cohort size limit</strong>: Performance at &gt;100K samples has not been validated. The temporary disk space of the build phase scales with cohort size.</li>
 </ul>
 <hr />
 <h3 id="why-does-create-db-abort-with-bed-file-not-found">Why does <code>create-db</code> abort with "BED file not found"?</h3>

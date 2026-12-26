@@ -2324,7 +2324,7 @@ taken from the Git release tag at build time. In an editable install
 <td><code>--build-memory</code></td>
 <td>TEXT</td>
 <td><code>2GB</code></td>
-<td>DuckDB memory limit per build worker</td>
+<td>Memory limit per build worker, with a unit. Less than <code>512MB</code> saves little in dense regions, and is slower. Genotypes that do not fit are <a href="../../advanced/performance/#memory-sizing">built in parts</a></td>
 </tr>
 <tr>
 <td><code>--tmp-dir</code></td>

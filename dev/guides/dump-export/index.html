@@ -2234,8 +2234,8 @@
 <p>Base columns (always present):
 <div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>chrom,pos,ref,alt,AC,AN,AF,AC_REF,n_eligible,N_HET,N_HOM_ALT,N_HEMI,N_HOM_REF,N_FAIL,N_NO_COVERAGE
 </code></pre></div></p>
-<p><code>AC_REF</code> is the number of reference alleles at the position, that is, <code>AN</code>
-minus the <code>AC</code> of every alt allele stored there, whatever its REF. Alleles
+<p><code>AC_REF</code> is the number of reference alleles at the position, that is, the
+alleles in <code>AN</code> not taken by any alt allele stored there, whatever its REF. Alleles
 whose row is left out of the dump are subtracted as well. <code>AC_REF</code> is the same
 on every row of a position, so each row holds both the allele frequency
 (<code>AC / AN</code>) and the reference frequency (<code>AC_REF / AN</code>). At a multi-allelic
