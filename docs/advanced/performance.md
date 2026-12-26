@@ -175,7 +175,9 @@ Query memory is very low:
 - **No full chromosome load**: DuckDB reads only the specific rows matching the query position
 - **Capture index**: one small interval tree per WES technology loaded at `Database.__init__`
 
-Typical query-time RAM: < 500 MB regardless of cohort size.
+Typical query-time RAM: < 500 MB regardless of cohort size, with a few capture kits.
+
+Time and memory grow with the number of technologies and the size of their BEDs, most of all in `annotate` and `dump`, where each worker process loads every capture index. Thousands of BEDs the size of an exome, as with one BED per sample, can need hundreds of GB. Use one technology per capture kit, and fewer `--threads` if memory runs short.
 
 ---
 
