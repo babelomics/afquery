@@ -47,6 +47,10 @@ def connect(threads: int | None = 1, **config) -> duckdb.DuckDBPyConnection:
     as it opens, which a later ``SET threads`` does not avoid. One is enough to read
     a single position, and is all that annotate, dump and the build may use in each
     of their processes for their thread options to limit the total.
+
+    Read files with ``read_parquet(..., hive_partitioning=false)``. By default DuckDB
+    takes a directory of the path named like ``chrom=chr9`` as a column, which replaces
+    that of the file.
     """
     if threads is not None:
         config["threads"] = threads

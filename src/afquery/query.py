@@ -742,7 +742,7 @@ class QueryEngine:
         cols = ", ".join(self._bitmap_cols(with_pos=False))
         con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
-            f"SELECT {cols} FROM read_parquet(?) WHERE pos = ?",
+            f"SELECT {cols} FROM read_parquet(?, hive_partitioning=false) WHERE pos = ?",
             [str(parquet_path), pos],
         ).fetchall()
         con.close()
@@ -944,7 +944,7 @@ class QueryEngine:
         con = storage.connect(storage.SCAN_THREADS, temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
-            f" FROM read_parquet('{escaped_glob}') WHERE pos BETWEEN ? AND ?",
+            f" FROM read_parquet('{escaped_glob}', hive_partitioning=false) WHERE pos BETWEEN ? AND ?",
             [start, end],
         ).fetchall()
         con.close()
@@ -1025,7 +1025,7 @@ class QueryEngine:
             placeholders = ", ".join("?" * len(valid_positions))
             rows = con.execute(
                 f"SELECT {cols}"
-                f" FROM read_parquet('{escaped_glob}') WHERE pos IN ({placeholders})",
+                f" FROM read_parquet('{escaped_glob}', hive_partitioning=false) WHERE pos IN ({placeholders})",
                 valid_positions,
             ).fetchall()
         else:
@@ -1033,7 +1033,7 @@ class QueryEngine:
             con.executemany("INSERT INTO pos_filter VALUES (?)", [(p,) for p in valid_positions])
             rows = con.execute(
                 f"SELECT {cols_aliased}"
-                f" FROM read_parquet('{escaped_glob}') v JOIN pos_filter pf ON v.pos = pf.pos"
+                f" FROM read_parquet('{escaped_glob}', hive_partitioning=false) v JOIN pos_filter pf ON v.pos = pf.pos"
             ).fetchall()
         con.close()
 
@@ -1136,7 +1136,7 @@ class QueryEngine:
         con = storage.connect(temp_directory="/tmp")
         rows = con.execute(
             f"SELECT {cols}"
-            " FROM read_parquet(?) WHERE pos = ?",
+            " FROM read_parquet(?, hive_partitioning=false) WHERE pos = ?",
             [str(parquet_path), pos],
         ).fetchall()
         con.close()

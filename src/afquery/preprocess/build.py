@@ -72,7 +72,7 @@ def _get_chroms_from_file(parquet_path: str) -> list[str]:
     con.execute("SET enable_progress_bar=false")
     try:
         rows = con.execute(
-            f"SELECT DISTINCT chrom FROM read_parquet('{path}')"
+            f"SELECT DISTINCT chrom FROM read_parquet('{path}', hive_partitioning=false)"
         ).fetchall()
     finally:
         con.close()
@@ -103,7 +103,7 @@ def consolidate_temp_files(
     con.execute("SET temp_directory='{}'".format(scratch.replace("'", "''")))
     try:
         con.execute(
-            f"COPY (SELECT * FROM read_parquet('{glob_pattern}')) "
+            f"COPY (SELECT * FROM read_parquet('{glob_pattern}', hive_partitioning=false)) "
             f"TO '{out_dir_esc}' (FORMAT PARQUET, PARTITION_BY (chrom))"
         )
     finally:
@@ -138,7 +138,7 @@ def get_chroms_in_temp_files(tmp_dir: str, threads: int | None = None) -> list[s
     con.execute("SET enable_progress_bar=false")
     try:
         rows = con.execute(
-            f"SELECT DISTINCT chrom FROM read_parquet('{glob_pattern}')"
+            f"SELECT DISTINCT chrom FROM read_parquet('{glob_pattern}', hive_partitioning=false)"
         ).fetchall()
     finally:
         con.close()
@@ -236,7 +236,7 @@ def _discover_buckets(
     try:
         rows = con.execute(f"""
             SELECT CAST(pos AS BIGINT) // {BUCKET_SIZE} AS bucket_id, count(*)
-            FROM read_parquet('{source}')
+            FROM read_parquet('{source}', hive_partitioning=false)
             {base_where}
             GROUP BY 1
             ORDER BY 1

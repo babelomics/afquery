@@ -75,7 +75,8 @@ def iter_variants(
 
     def variants(source: str, where: str, params: list) -> Iterator[tuple]:
         con.execute(
-            f"SELECT pos, ref, alt, {lists} FROM read_parquet('{source}') {where} "
+            f"SELECT pos, ref, alt, {lists} "
+            f"FROM read_parquet('{source}', hive_partitioning=false) {where} "
             "GROUP BY pos, ref, alt ORDER BY pos, alt", params,
         )
         # One at a time: as Python objects the calls take several times more memory
@@ -94,7 +95,7 @@ def iter_variants(
         part_calls = _part_calls(con)
         if n_calls is None:
             n_calls = con.execute(
-                f"SELECT count(*) FROM read_parquet('{source}') {where}", params
+                f"SELECT count(*) FROM read_parquet('{source}', hive_partitioning=false) {where}", params
             ).fetchone()[0]
         if n_calls <= part_calls:
             yield from variants(source, where, params)
@@ -105,10 +106,12 @@ def iter_variants(
         copy = os.path.join(work_dir, "calls.parquet").replace("'", "''")
         con.execute(
             f"COPY (SELECT pos, ref, alt, sample_id, {', '.join(columns)} "
-            f"FROM read_parquet('{source}') {where}) TO '{copy}' (FORMAT PARQUET)", params,
+            f"FROM read_parquet('{source}', hive_partitioning=false) {where}) "
+            f"TO '{copy}' (FORMAT PARQUET)", params,
         )
         counts = con.execute(
-            f"SELECT pos, count(*) AS n FROM read_parquet('{copy}') GROUP BY pos ORDER BY pos"
+            f"SELECT pos, count(*) AS n FROM read_parquet('{copy}', hive_partitioning=false) "
+            "GROUP BY pos ORDER BY pos"
         ).fetchnumpy()
         for first, last in _split_positions(counts["pos"], counts["n"], part_calls):
             yield from variants(copy, f"WHERE pos BETWEEN {first} AND {last}", [])
