@@ -6,6 +6,7 @@ above some number they are gathered for a few positions at a time.
 """
 import os
 import re
+from contextlib import suppress
 from typing import Iterator
 
 import duckdb
@@ -105,6 +106,10 @@ def iter_variants(
         if memory_limit:
             con.execute(f"SET memory_limit='{memory_limit}'")
         con.execute("SET preserve_insertion_order=false")
+        # DuckDB 1.3 to 1.5 fills the memory limit with the files it has read, which are
+        # not read again. Earlier versions lack the setting.
+        with suppress(duckdb.CatalogException):
+            con.execute("SET enable_external_file_cache=false")
         con.execute("SET enable_progress_bar=false")
         # By default DuckDB writes what does not fit in memory to the current directory
         con.execute("SET temp_directory='{}'".format(os.path.join(work_dir, "duckdb").replace("'", "''")))

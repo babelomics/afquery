@@ -218,6 +218,25 @@ def test_the_lists_of_a_variant_have_the_samples_in_the_same_order(tmp_path, mon
     assert n_calls == duckdb.execute(f"SELECT count(*) FROM '{tmp_path}/*.parquet'").fetchone()[0]
 
 
+def test_duckdb_does_not_keep_the_files_it_reads(tmp_path, monkeypatch):
+    """DuckDB 1.3 to 1.5 would fill the memory limit with them."""
+    duckdb.execute(f"""
+        COPY (SELECT v::UINTEGER AS pos, 'A' AS ref, 'C' AS alt, 1::UTINYINT AS gt_ac,
+                     (hash(v) % 100000)::UINTEGER AS sample_id, true AS filter_pass
+              FROM range(1000000) t(v)) TO '{tmp_path}/calls.parquet' (FORMAT PARQUET)""")
+    (tmp_path / "work").mkdir()
+    connections = []
+    connect = genotypes.storage.connect
+    monkeypatch.setattr(genotypes.storage, "connect", lambda *args: connections.append(connect(*args)) or connections[-1])
+    monkeypatch.setattr(genotypes, "MAX_PART_CALLS", 300_000)
+    variants = genotypes.iter_variants(f"{tmp_path}/calls.parquet", "", [], str(tmp_path / "work"), quality=False)
+    next(variants)
+    cached = connections[0].cursor().execute(
+        "SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag = 'EXTERNAL_FILE_CACHE'").fetchone()[0]
+    variants.close()
+    assert not cached
+
+
 def test_what_does_not_fit_in_memory_goes_to_the_working_directory(tmp_path, monkeypatch):
     duckdb.execute(f"""
         COPY (SELECT 'chr' || (1 + v % 22) AS chrom, v::UINTEGER AS pos, md5(v::VARCHAR) AS alt
