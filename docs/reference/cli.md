@@ -32,7 +32,7 @@ afquery create-db [OPTIONS]
 | `--genome-build` | `GRCh37`\|`GRCh38` | **required** | Reference genome build |
 | `--threads` | INTEGER | all CPUs | Parallel processes for the ingest phase (VCF parsing), and DuckDB threads to merge the samples. Also the upper limit of `--build-threads` |
 | `--build-threads` | INTEGER | min(cpu_count, n_buckets) | Max parallel workers for the build phase (DuckDB) |
-| `--build-memory` | TEXT | `2GB` | DuckDB memory limit per build worker |
+| `--build-memory` | TEXT | `2GB` | Memory limit per build worker, with a unit. Less than `512MB` saves little in dense regions, and is slower. Genotypes that do not fit are [built in parts](../advanced/performance.md#memory-sizing) |
 | `--tmp-dir` | TEXT | `{output_dir}/.tmp_preprocess` | Temporary directory for intermediate files |
 | `--bed-dir` | TEXT | None | Directory with one `<tech_name>.bed` per non-WGS technology. Each sample's `padding_bp` widens these regions. |
 | `--force` | flag | False | Delete the database or partial results in `--output-dir` and start from scratch |

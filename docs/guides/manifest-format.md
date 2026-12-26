@@ -66,6 +66,9 @@ Every sample needs at least one code. An empty cell stops the build with `phenot
 - **WGS technologies** (no BED file): all positions are always eligible
 - **WES technologies** (with BED file): coverage is determined by `<tech>.bed` in `--bed-dir`
 
+!!! warning "Many BED files"
+    Samples captured with the same regions should share one `tech_name`. A BED for each sample is possible, but `annotate` and `dump` then take much more time and memory: with thousands of BEDs the size of an exome, the memory can exceed that of a large server.
+
 !!! important "WES BED files"
     For any technology that is not WGS, you must provide a BED file named `<tech>.bed` in
     the `--bed-dir` directory. If the file is not found, AFQuery aborts with an error before

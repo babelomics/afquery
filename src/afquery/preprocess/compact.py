@@ -10,7 +10,7 @@ from pyroaring import BitMap
 
 from .. import storage
 from ..bitmaps import deserialize, serialize
-from .build import PARQUET_SCHEMA
+from .columns import PARQUET_SCHEMA
 from .transaction import exclusive_access, replacing
 
 logger = logging.getLogger(__name__)

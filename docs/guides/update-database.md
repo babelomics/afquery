@@ -58,6 +58,10 @@ afquery update-db \
   --bed-dir ./beds/
 ```
 
+### Samples stored by an earlier version
+
+`update-db` does not read again the VCFs of the samples already in the database, so they keep the genotypes that the version that ingested them recorded. In particular, 0.9.0 and earlier recorded as failed the samples with a SNV and an indel at the same position and more copies in all than their ploidy. To correct them, [create the database again](create-database.md) (see [Genotypes inconsistent with ploidy](../advanced/ploidy-and-sex-chroms.md#genotypes-inconsistent-with-ploidy)).
+
 ### Padding of new samples
 
 The new manifest may have a [`padding_bp`](manifest-format.md#padding-capture-regions) column:

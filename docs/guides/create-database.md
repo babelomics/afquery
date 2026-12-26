@@ -66,16 +66,16 @@ afquery create-db \
   --output-dir ./db/ \
   --genome-build GRCh38 \
   --build-threads 32 \
-  --build-memory 4GB
+  --build-memory 2GB
 ```
 
 | Option | Default | Recommendation |
 |--------|---------|----------------|
 | `--build-threads` | all CPUs | Set to `min(cpu_count, available_RAM_GB / 2)` |
-| `--build-memory` | `2GB` | Increase for dense WGS regions or large cohorts |
+| `--build-memory` | `2GB` | Memory limit per worker. The default is enough for large cohorts and dense WGS regions. Less than `512MB` saves little in dense regions, and is slower |
 | `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) and caps `--build-threads` |
 
-The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 32` and `--build-memory 4GB`, peak RAM usage is approximately `32 × 4 = 128 GB`.
+Each build worker handles one 1-Mbp bucket at a time, and splits it if its genotypes do not fit in `--build-memory`. With `--build-threads 32` and `--build-memory 2GB`, peak RAM usage is at most about `32 × 2 = 64 GB`. The merge of the samples, before the build, uses up to 8 GB. See [Performance Tuning](../advanced/performance.md#memory-sizing).
 
 ---
 
@@ -98,7 +98,7 @@ afquery create-db --manifest manifest.tsv --output-dir ./db/ --genome-build GRCh
 
 ## FILTER=PASS Behavior
 
-Only `FILTER=PASS` calls (or calls with no FILTER field) contribute to AC. Calls that fail a filter are stored in `fail_bitmap`; at query time those samples are left out of AC and AN and reported as `N_FAIL`. Genotypes that carry more alleles than the sample's ploidy (e.g. `1/2` on chrX in a male) are stored the same way, and ingestion logs a warning listing them.
+Only `FILTER=PASS` calls (or calls with no FILTER field) contribute to AC. Calls that fail a filter are stored in `fail_bitmap`; at query time those samples are left out of AC and AN and reported as `N_FAIL`. Genotypes that carry more alleles than the sample's ploidy (e.g. `1/2` on chrX in a male; SNVs and indels are [counted apart](../advanced/ploidy-and-sex-chroms.md#genotypes-inconsistent-with-ploidy)) are stored the same way, and ingestion logs a warning listing them.
 
 See [FILTER=PASS Tracking](../advanced/filter-pass-tracking.md) for details.
 

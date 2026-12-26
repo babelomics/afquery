@@ -70,8 +70,8 @@ def _compute_chunk_annotations(
             placeholders = ", ".join("?" * len(valid_positions))
             rows = con.execute(
                 f"SELECT {cols}"
-                f" FROM read_parquet('{parquet_file}') WHERE pos IN ({placeholders})",
-                valid_positions,
+                f" FROM read_parquet(?, hive_partitioning=false) WHERE pos IN ({placeholders})",
+                [str(parquet_file), *valid_positions],
             ).fetchall()
             con.close()
             for row in rows:
@@ -83,8 +83,8 @@ def _compute_chunk_annotations(
             con = storage.connect()
             rows = con.execute(
                 f"SELECT {cols}"
-                f" FROM read_parquet('{parquet_file}') WHERE pos BETWEEN ? AND ?",
-                [bucket_start, bucket_end],
+                f" FROM read_parquet(?, hive_partitioning=false) WHERE pos BETWEEN ? AND ?",
+                [str(parquet_file), bucket_start, bucket_end],
             ).fetchall()
             con.close()
             valid_pos_set = set(valid_positions)
@@ -215,7 +215,7 @@ def annotate_vcf(
 ) -> dict:
     """Annotate a VCF with AFQUERY_* INFO fields: AC, AN, AF, AC_REF and the genotype counts.
 
-    AFQUERY_AC_REF is a per-position value, equal to AN minus the AC of every
+    AFQUERY_AC_REF is a per-position value: the alleles in AN not taken by any
     allele stored in the database at the position, including alleles the
     record does not list.
 
@@ -273,7 +273,7 @@ def annotate_vcf(
     fields.append({
         "ID": "AFQUERY_AC_REF", "Number": "1", "Type": "Integer",
         "Description": "Reference allele count at the position in eligible samples: "
-                       "AFQUERY_AN minus the allele count of every alt allele stored "
+                       "alleles in AFQUERY_AN not taken by any alt allele stored "
                        "at the position, including alleles not listed in this record",
     })
     fields.append({

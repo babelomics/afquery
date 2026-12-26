@@ -6,7 +6,7 @@ Number of copies of the alternate allele observed across eligible samples. A het
 
 ## AC_REF (Reference Allele Count)
 
-Number of reference alleles at a position among the alleles counted in [AN](#an-allele-number), that is, AN minus the AC of every alternate allele stored at the position, whatever its REF. It is the same for every allele of the position, so `AN = AC_REF + ΣAC`, and the reference frequency is `AC_REF / AN` — not `1 − AF` at a multi-allelic site. Samples counted in AN without a called genotype ([N_NO_COVERAGE](#n_no_coverage), and failed calls under `--fail-as-ref`) count as reference. See [Understanding Output](../getting-started/understanding-output.md#multi-allelic-sites).
+Number of reference alleles at a position among the alleles counted in [AN](#an-allele-number), that is, those not taken by any alternate allele stored at the position, whatever its REF. It is the same for every allele of the position. `AN = AC_REF + ΣAC`, except where a sample carries more ALT copies than chromosomes (as with a SNV and an indel at one position), and the reference frequency is `AC_REF / AN` — not `1 − AF` at a multi-allelic site. Samples counted in AN without a called genotype ([N_NO_COVERAGE](#n_no_coverage), and failed calls under `--fail-as-ref`) count as reference. See [Understanding Output](../getting-started/understanding-output.md#multi-allelic-sites).
 
 ## AF_CI_LOW, AF_CI_HIGH
 

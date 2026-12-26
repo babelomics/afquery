@@ -390,8 +390,8 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
       AFQUERY_AC          allele count (per ALT)
       AFQUERY_AN          allele number (per site)
       AFQUERY_AF          allele frequency (per ALT)
-      AFQUERY_AC_REF      reference allele count, i.e. AN minus the AC of every
-                          allele stored at the position (per site)
+      AFQUERY_AC_REF      reference allele count, i.e. alleles in AN not taken by
+                          any ALT stored at the position (per site)
       AFQUERY_N_HET       heterozygous carrier count, diploid (per ALT)
       AFQUERY_N_HOM_ALT   homozygous alt count, diploid; every carrier on chrM (per ALT)
       AFQUERY_N_HEMI      hemizygous carrier count, males on chrX non-PAR and chrY (per ALT)
@@ -467,8 +467,8 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
     Columns: chrom, pos, ref, alt, AC, AN, AF, AC_REF, n_eligible, N_HET,
     N_HOM_ALT, N_HEMI, N_HOM_REF, N_FAIL, N_NO_COVERAGE.
 
-    AC_REF is the reference allele count at the position (AN minus the AC of
-    every allele there), so each row carries everything needed for both the
+    AC_REF is the reference allele count at the position (the alleles in AN not
+    taken by any ALT there), so each row carries everything needed for both the
     alternate and the reference frequency.
 
     Supports disaggregation by sex (--by-sex), technology (--by-tech),
@@ -623,13 +623,22 @@ def version_set(db, new_version):
     click.echo(f"Database version set to: {new_version}")
 
 
+def _memory_limit(ctx, param, value: str) -> str:
+    from .preprocess.genotypes import check_memory_limit
+    try:
+        check_memory_limit(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e))
+    return value
+
+
 @cli.command("create-db")
 @click.option("--manifest",     required=True, help="Path to TSV manifest file. An optional padding_bp column adds, per sample, that many bases to each side of the capture regions (default 0; samples of one technology may differ; values above 0 are an error for WGS).")
 @click.option("--output-dir",   required=True, help="Path to output database directory.")
 @click.option("--genome-build", required=True, type=click.Choice(["GRCh37", "GRCh38"]), help="Reference genome build. Options: GRCh37, GRCh38.")
 @click.option("--threads",      default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--build-threads", default=None, type=int, help="Max parallel workers for the build phase. (default: min(cpu_count, n_buckets))")
-@click.option("--build-memory", default="2GB", help="DuckDB memory limit per build worker. Increase for WGS or dense regions. (default: 2GB)")
+@click.option("--build-memory", default="2GB", callback=_memory_limit, help="Memory limit per build worker. Genotypes that do not fit are built in parts. (default: 2GB)")
 @click.option("--tmp-dir",      default=None, help="Temporary directory for intermediate files. (default: {output_dir}/.tmp_preprocess)")
 @click.option("--bed-dir",      default=None, help="Directory with one <tech_name>.bed per non-WGS technology. The padding_bp of each sample widens these regions.")
 @click.option("--force", is_flag=True, default=False, help="Delete the database or partial results in --output-dir and start from scratch. (default: False)")

@@ -6,18 +6,21 @@
 
 **Symptom:** `create-db` fails with `MemoryError`, `Out of memory`, or a DuckDB `Not enough memory to store` error.
 
-**Cause:** The per-worker DuckDB memory limit is too low for your cohort size or variant density.
+**Cause:** Usually, all the workers together need more memory than the machine has: up to `--build-threads` × `--build-memory`, by default all CPUs × 2 GB. The size of the cohort is rarely the cause, because a worker splits the genotypes that do not fit in `--build-memory`.
 
 **Fix:**
 
-- Lower the number of parallel build workers: `--build-threads 4`
-- Increase per-worker memory: `--build-memory 4GB`
-- Both together keep total RAM the same with fewer concurrent workers
+- If a worker was killed, lower the number of parallel build workers: `--build-threads 4`
+- If the error is a DuckDB `OutOfMemoryException`, increase per-worker memory: `--build-memory 4GB`
 
 ```bash
 # Instead of default (all CPUs × 2GB)
-afquery create-db ... --build-threads 8 --build-memory 4GB
+afquery create-db ... --build-threads 8
 ```
+
+Run the same command again to resume: the buckets already built are kept.
+
+Up to v0.9.0 the genotypes were not split, so cohorts of 100,000 genomes needed `--build-memory 8GB` and up to 15 GB per worker.
 
 See [Performance Tuning](advanced/performance.md) for sizing guidance.
 
@@ -182,7 +185,9 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 **Cause:** The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also `0/0` and `0/1`, which used to count as a carrier). The build log names the samples and positions.
 
-**Fix:** Keep the right record in the VCF and rebuild the database. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
+A database built with 0.9.0 or earlier also shows it where a sample carries a SNV and an indel that start at the same position, with more than two copies in all (or both in a haploid sample). Later versions accept that genotype, because both can usually lie on one chromosome.
+
+**Fix:** Keep the right record in the VCF and rebuild the database. For a SNV and an indel, the VCF needs no change: rebuild with a version later than 0.9.0. `update-db` does not correct the samples already stored. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
 
 ---
 

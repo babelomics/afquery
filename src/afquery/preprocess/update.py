@@ -1,4 +1,6 @@
 import glob as glob_module
+import heapq
+import itertools
 import json
 import logging
 import os
@@ -10,6 +12,8 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable, Iterator
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -21,7 +25,9 @@ from ..bitmaps import deserialize, serialize, build_phenotype_bitmaps, build_sex
 from ..capture import CaptureIndex, has_sample_padding, load_sample_padding
 from ..constants import VALID_GENOME_BUILDS
 from ..models import AfqueryWarning, Sample, Technology
-from .build import PARQUET_SCHEMA, _make_table, _passes_quality, get_chroms_in_temp_files
+from .build import _make_table, _passes_quality, _scratch, get_chroms_in_temp_files
+from .columns import PARQUET_SCHEMA, VariantColumns
+from .genotypes import iter_variants
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
@@ -32,6 +38,13 @@ from .transaction import (
 logger = logging.getLogger(__name__)
 
 _PARALLEL_SCAN_BYTES = 50_000_000
+
+# A variant with the calls of the samples being added: pos, ref, alt and its het, hom,
+# fail and quality_pass bitmaps
+NewRow = tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]
+
+EMPTY = serialize(BitMap())
+NO_CALLS = [EMPTY] * 5
 
 
 @dataclass
@@ -213,7 +226,7 @@ def _refuse_unregistered_calls(db_dir: str, first_new_id: int, threads: int) -> 
 def _read_variants(path: str | os.PathLike) -> pa.Table:
     """A file of variants, with an empty bitmap in the columns an older release lacks."""
     table = pq.read_table(path)
-    empty = pa.scalar(serialize(BitMap()), type=pa.large_binary())
+    empty = pa.scalar(EMPTY, type=pa.large_binary())
     return pa.table(
         [table[f.name].cast(f.type) if f.name in table.schema.names
          else pa.repeat(empty, len(table)) for f in PARQUET_SCHEMA],
@@ -223,76 +236,42 @@ def _read_variants(path: str | os.PathLike) -> pa.Table:
 
 def _merge_rows_into_file(
     out_path: str,
-    new_rows: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]],
-    has_phase2: bool,
-    min_covered: int,
-    wes_tech_bitmaps: dict[int, BitMap] | None,
+    new_rows: list[NewRow],
     row_group_size: int,
     staged: StagedUpdate,
 ) -> tuple[int, int]:
     """Merge pre-aggregated rows into one Parquet file, staging its new version.
 
     `out_path` is a flat per-chromosome file or a single bucket; the read, merge,
-    Phase 2 recompute, sort and write are identical either way.
-
-    `new_rows` may be empty. That is the recompute-only call used for buckets of
-    an affected chromosome that received no new data but whose filtered_bitmap
-    still depends on the enlarged cohort. Such a file is rewritten only when the
-    recomputation actually moves a bitmap.
+    sort and write are identical either way. Rows without new calls stay as they are.
 
     Returns (new_variants, updated_variants).
     """
-    recompute_phase2 = bool(has_phase2 and wes_tech_bitmaps and min_covered > 0)
-    if not new_rows and not recompute_phase2:
+    if not new_rows:
         return (0, 0)
 
     # Only the rows that may change are handled one by one, and an update touches few
-    # of the variants of a file. The recomputation can move any row.
+    # of the variants of a file
     stored = _read_variants(out_path) if os.path.exists(out_path) else PARQUET_SCHEMA.empty_table()
-    if recompute_phase2:
-        kept = stored.slice(0, 0)
-    else:
-        positions = pa.array({row[0] for row in new_rows}, type=pa.uint32())
-        touched = pc.is_in(stored["pos"], value_set=positions)
-        kept, stored = stored.filter(pc.invert(touched)), stored.filter(touched)
+    positions = pa.array({row[0] for row in new_rows}, type=pa.uint32())
+    touched = pc.is_in(stored["pos"], value_set=positions)
+    kept, stored = stored.filter(pc.invert(touched)), stored.filter(touched)
 
     columns = [stored[name].to_pylist() for name in PARQUET_SCHEMA.names]
     # (pos, ref, alt) -> its serialized bitmaps, in the order of the schema
     rows = {key: list(bitmaps) for key, bitmaps in zip(zip(*columns[:3]), zip(*columns[3:]))}
 
-    dirty = bool(new_rows)
     new_variants = 0
     updated_variants = 0
 
-    for pos, ref, alt, new_het, new_hom, new_fail, new_qp in new_rows:
+    for pos, ref, alt, *added in new_rows:
         key = (pos, ref, alt)
-        added = (new_het, new_hom, new_fail, BitMap(), new_qp)
         if key in rows:
-            rows[key] = [
-                serialize(deserialize(old) | new) if new else old
-                for old, new in zip(rows[key], added)
-            ]
+            rows[key] = _add_calls(rows[key], added)
             updated_variants += 1
         else:
-            rows[key] = [serialize(bm) for bm in added]
+            rows[key] = _add_calls(NO_CALLS, added)
             new_variants += 1
-
-    # Phase 2: recompute filtered_bitmap per row (all rows, since merging may shift any tech)
-    if recompute_phase2:
-        for row in rows.values():
-            het, hom, fail, old_filt, qp = map(deserialize, row)
-            carrier_set = het | hom | fail
-            new_filt = BitMap()
-            for tech_bm in wes_tech_bitmaps.values():
-                if len(qp & tech_bm) < min_covered:
-                    new_filt |= tech_bm - carrier_set
-            if new_filt != old_filt:
-                dirty = True
-                row[3] = serialize(new_filt)
-
-    # Nothing moved: leave the file alone. Only reachable when new_rows was empty.
-    if not dirty or not rows:
-        return (0, 0)
 
     # Sorted by (pos, alt). All the rows of a position are on the same side, so the
     # two sides are put together by position alone.
@@ -304,6 +283,97 @@ def _merge_rows_into_file(
 
     pq.write_table(table, staged.path_for(out_path), row_group_size=row_group_size)
 
+    return (new_variants, updated_variants)
+
+
+def _add_calls(bitmaps: list[bytes], added: list[BitMap]) -> list[bytes]:
+    """The serialized bitmaps of a variant with the calls of new samples."""
+    het, hom, fail, filtered, quality_pass = bitmaps
+    return [
+        *(serialize(deserialize(old) | new) if new else old
+          for old, new in zip((het, hom, fail), added)),
+        filtered,
+        serialize(deserialize(quality_pass) | added[3]) if added[3] else quality_pass,
+    ]
+
+
+def _stored_rows(path: str) -> Iterator[tuple[int, str, str, list[bytes]]]:
+    """Rows of a file of variants with their bitmaps, reading a few at a time."""
+    file = pq.ParquetFile(path)
+    present = set(file.schema_arrow.names)
+    for batch in file.iter_batches(batch_size=1000, use_threads=False):
+        columns = [
+            batch[name].to_pylist() if name in present else itertools.repeat(EMPTY)
+            for name in PARQUET_SCHEMA.names
+        ]
+        for pos, ref, alt, *bitmaps in zip(*columns):
+            yield pos, ref, alt, bitmaps
+
+
+def _pos_alt(row: tuple) -> tuple[int, str]:
+    return row[0], row[2]
+
+
+def _merge_and_recompute_file(
+    out_path: str,
+    new_rows: Iterable[NewRow],
+    min_covered: int,
+    wes_tech_bitmaps: dict[int, BitMap],
+    row_group_size: int,
+    staged: StagedUpdate,
+    work_dir: str,
+) -> tuple[int, int]:
+    """Like `_merge_rows_into_file`, and compute filtered_bitmap again in every row.
+
+    It depends on the whole cohort, so adding samples can change any row, and also the
+    files of an affected chromosome that received no new data. Without `new_rows` the
+    file is rewritten only if some bitmap changes.
+
+    These files can be much larger in memory than on disk, so both sides are read a few
+    rows at a time. `new_rows` are sorted by (pos, alt), and `work_dir` is an existing
+    directory for temporary files.
+    """
+    stored: Iterable[tuple] = ()
+    if os.path.exists(out_path):
+        stored = _stored_rows(out_path)
+        keys = pq.read_table(out_path, columns=["pos", "alt"])
+        keys = list(zip(keys["pos"].to_pylist(), keys["alt"].to_pylist()))
+        if any(a > b for a, b in itertools.pairwise(keys)):  # not expected, but cheap to check
+            stored = sorted(stored, key=_pos_alt)
+        del keys
+
+    dirty = False
+    new_variants = 0
+    updated_variants = 0
+    with VariantColumns(work_dir) as columns:
+        rows = heapq.merge(stored, new_rows, key=_pos_alt)
+        for (pos, alt), same_alt in itertools.groupby(rows, key=_pos_alt):
+            by_ref: dict[str, list[bytes]] = {}
+            for _, ref, _, *rest in same_alt:  # those stored come first
+                if len(rest) == 1:
+                    by_ref[ref] = rest[0]
+                    continue
+                dirty = True
+                if ref in by_ref:
+                    updated_variants += 1
+                else:
+                    new_variants += 1
+                by_ref[ref] = _add_calls(by_ref.get(ref, NO_CALLS), rest)
+            for ref, row in by_ref.items():
+                het, hom, fail, old_filt, qp = map(deserialize, row)
+                carrier_set = het | hom | fail
+                new_filt = BitMap()
+                for tech_bm in wes_tech_bitmaps.values():
+                    if len(qp & tech_bm) < min_covered:
+                        new_filt |= tech_bm - carrier_set
+                if new_filt != old_filt:
+                    dirty = True
+                    row = [*row[:3], serialize(new_filt), row[4]]
+                columns.append(pos, ref, alt, row)
+
+        # Nothing moved: leave the file alone. Only reachable without new rows.
+        if dirty:
+            columns.write(staged.path_for(out_path), row_group_size)
     return (new_variants, updated_variants)
 
 
@@ -348,31 +418,6 @@ def _merge_chromosome_parquet(
     except Exception:
         new_has_quality = False
 
-    # Aggregate new rows via DuckDB
-    glob_pattern = os.path.join(update_tmp_dir, "sample_*.parquet").replace("'", "''")
-    quality_select = (
-        ", list(dp ORDER BY sample_id), list(gq ORDER BY sample_id), list(qual ORDER BY sample_id)"
-        if new_has_quality else ""
-    )
-    con = storage.connect(threads)
-    try:
-        rows = con.execute(
-            f"""
-            SELECT pos, ref, alt,
-                list(sample_id   ORDER BY sample_id),
-                list(gt_ac       ORDER BY sample_id),
-                list(filter_pass ORDER BY sample_id)
-                {quality_select}
-            FROM read_parquet('{glob_pattern}')
-            WHERE chrom = ?
-            GROUP BY pos, ref, alt
-            ORDER BY pos, alt
-            """,
-            [chrom],
-        ).fetchall()
-    finally:
-        con.close()
-
     coverage_filter = coverage_filter or {}
     min_dp = coverage_filter.get("min_dp", 0)
     min_gq = coverage_filter.get("min_gq", 0)
@@ -385,70 +430,61 @@ def _merge_chromosome_parquet(
     # landed. A chromosome that received nothing still has to be revisited.
     recompute_phase2 = bool(has_phase2 and wes_tech_bitmaps and min_covered > 0)
 
-    # Nothing new here and nothing to recompute — leave the files alone.
-    if not rows and not recompute_phase2:
-        return (0, 0)
+    def new_rows(work_dir: str) -> Iterator[NewRow]:
+        glob_pattern = os.path.join(update_tmp_dir, "sample_*.parquet").replace("'", "''")
+        for pos, ref, alt, sample_ids, gt_acs, filter_passes, *quality in iter_variants(
+            glob_pattern, "WHERE chrom = ?", [chrom], work_dir,
+            threads=threads, quality=new_has_quality,
+        ):
+            het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
+            hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
+            fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
 
-    prepared: list[tuple[int, str, str, BitMap, BitMap, BitMap, BitMap]] = []
-
-    for row in rows:
-        if new_has_quality:
-            pos, ref, alt, sample_ids, gt_acs, filter_passes, dps, gqs, quals = row
-        else:
-            pos, ref, alt, sample_ids, gt_acs, filter_passes = row
-            dps = [None] * len(sample_ids)
-            gqs = [None] * len(sample_ids)
-            quals = [None] * len(sample_ids)
-
-        het_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 1 and fp]
-        hom_ids  = [sid for sid, ac, fp in zip(sample_ids, gt_acs, filter_passes) if ac == 2 and fp]
-        fail_ids = [sid for sid, fp in zip(sample_ids, filter_passes) if not fp]
-
-        # New quality_pass_ids (only if Phase 2 active)
-        if has_phase2:
-            new_qp_ids = [
-                sid for sid, ac, fp, dp, gq, qual in zip(
-                    sample_ids, gt_acs, filter_passes, dps, gqs, quals
-                )
-                if ac > 0 and fp and _passes_quality(dp, gq, qual, min_dp, min_gq, min_qual)
-            ]
-            new_qp = BitMap(new_qp_ids)
-        else:
-            new_qp = BitMap()
-
-        prepared.append(
-            (pos, ref, alt, BitMap(het_ids), BitMap(hom_ids), BitMap(fail_ids), new_qp)
-        )
+            # New quality_pass_ids (only if Phase 2 active)
+            qp_ids: list[int] = []
+            if has_phase2:
+                dps, gqs, quals = quality or [[None] * len(sample_ids)] * 3
+                qp_ids = [
+                    sid for sid, ac, fp, dp, gq, qual in zip(
+                        sample_ids, gt_acs, filter_passes, dps, gqs, quals
+                    )
+                    if ac > 0 and fp and _passes_quality(dp, gq, qual, min_dp, min_gq, min_qual)
+                ]
+            yield pos, ref, alt, BitMap(het_ids), BitMap(hom_ids), BitMap(fail_ids), BitMap(qp_ids)
 
     if layout is None:
         layout = storage.detect_layout(variants_dir)
     chrom_fmt = storage.chrom_layout(variants_dir, chrom, layout)
 
-    if chrom_fmt == storage.FLAT:
-        return _merge_rows_into_file(
-            str(storage.flat_path(variants_dir, chrom)), prepared,
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
-        )
-
-    by_bucket: dict[int, list] = {}
-    for prepared_row in prepared:
-        by_bucket.setdefault(storage.bucket_id(prepared_row[0]), []).append(prepared_row)
-
-    target_ids = set(by_bucket)
-    if recompute_phase2:
-        # Buckets with no new data must still be revisited, or their
-        # N_NO_COVERAGE goes stale and the added samples read as hom-ref there.
-        target_ids |= set(storage.existing_bucket_ids(variants_dir, chrom))
-
     total_new = 0
     total_updated = 0
-    for bid in sorted(target_ids):
-        n, u = _merge_rows_into_file(
-            str(storage.bucket_path(variants_dir, chrom, bid)), by_bucket.get(bid, []),
-            has_phase2, min_covered, wes_tech_bitmaps, row_group_size, staged,
-        )
-        total_new += n
-        total_updated += u
+    with _scratch(os.path.join(update_tmp_dir, f"merge_{chrom}")) as work_dir:
+
+        def merge(path: Path, rows: Iterable[NewRow]) -> None:
+            nonlocal total_new, total_updated
+            if recompute_phase2:
+                n, u = _merge_and_recompute_file(
+                    str(path), rows, min_covered, wes_tech_bitmaps, row_group_size, staged, work_dir)
+            else:
+                n, u = _merge_rows_into_file(str(path), list(rows), row_group_size, staged)
+            total_new += n
+            total_updated += u
+
+        if chrom_fmt == storage.FLAT:
+            merge(storage.flat_path(variants_dir, chrom), new_rows(work_dir))
+            return (total_new, total_updated)
+
+        # The new rows come sorted by position, so only those of one bucket are held
+        merged: set[int] = set()
+        for bid, rows in itertools.groupby(new_rows(work_dir), key=lambda row: storage.bucket_id(row[0])):
+            merge(storage.bucket_path(variants_dir, chrom, bid), rows)
+            merged.add(bid)
+
+        if recompute_phase2:
+            # Buckets with no new data must still be revisited, or their
+            # N_NO_COVERAGE goes stale and the added samples read as hom-ref there.
+            for bid in set(storage.existing_bucket_ids(variants_dir, chrom)) - merged:
+                merge(storage.bucket_path(variants_dir, chrom, bid), ())
 
     return (total_new, total_updated)
 

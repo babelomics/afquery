@@ -6,6 +6,7 @@ import sqlite3
 import time as _time
 from pathlib import Path
 
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -424,11 +425,13 @@ class TestIngest:
         assert inconsistent == []
 
     def test_haploid_alleles_told_apart_by_ref(self, tmp_path):
-        """A SNV and a deletion with the same ALT string are two alleles."""
+        """Two deletions with the same ALT string are two alleles.
+
+        This used a SNV and a deletion, which no longer fail together."""
         vcf = tmp_path / "s0.vcf"
         _write_vcf(vcf, "S0", [
-            ("chrX", 5_000_000, "G", "A", "1"),
-            ("chrX", 5_000_000, "GA", "A", "1"),
+            ("chrX", 5_000_000, "AG", "A", "1"),
+            ("chrX", 5_000_000, "AGG", "A", "1"),
         ])
         _out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), "male", "GRCh37")
         assert inconsistent == ["chrX:5000000"]
@@ -517,6 +520,74 @@ class TestIngest:
         tbl = pq.read_table(out).to_pylist()
         assert inconsistent == ["chr1:1000"]
         assert [r["filter_pass"] for r in tbl] == [False, False, True]
+
+    @pytest.mark.parametrize("sex,chrom,pos,records,failed", [
+        # Diploid: up to two copies of each kind
+        ("female", "chr1", 1000, [("A", "T", "0|1"), ("A", "AG", "1|1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("AG", "A", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("AG", "A", "1/1")], False),
+        ("female", "chr1", 1000, [("A", "T,G", "1/2"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "AG,AGG", "1/2")], False),
+        ("female", "chrX", 5_000_000, [("A", "T", "1/1"), ("A", "AG", "0/1")], False),
+        ("male",   "chrX", 100_000,   [("A", "T", "1/1"), ("A", "AG", "0/1")], False),  # PAR
+        # Accepted by length, though the indel also replaces or deletes a changed base
+        ("female", "chr1", 1000, [("C", "T", "1/1"), ("C", "TT", "0/1")], False),
+        ("female", "chr1", 1000, [("AT", "GC", "1/1"), ("AT", "A", "0/1")], False),
+        # Three copies of one kind
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "G", "0/1"), ("A", "AG", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "AG", "1/1"), ("AG", "A", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "AG", "1/1"), ("AG", "A", "0/1")], True),
+        # The kind is the change in length: TT for AA is a substitution, and so is
+        # the SNV of a record that also has an indel and is not trimmed
+        ("female", "chr1", 1000, [("AA", "TT", "1/1"), ("A", "G", "0/1")], True),
+        ("female", "chr1", 1000, [("AA", "TT", "1/1"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/2"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/1"), ("A", "C", "0/1")], True),
+        # One record with a SNV and an indel says how both chromosomes are
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/2")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/1/2")], True),
+        # A single call, with one copy, two or three
+        ("female", "chr1", 1000, [("A", "T", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1/1")], True),
+        # A repeated record that disagrees still fails
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "T", "1/1"), ("A", "AG", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "AG", "0/1"), ("A", "AG", "0/0")], True),
+        # Haploid: one allele of each kind
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "AG", "1")], False),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1/1"), ("AG", "A", "1/1")], False),
+        ("male",   "chrY", 2_700_000, [("A", "T", "1"), ("A", "AG", "1/1")], False),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "G", "1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "AG", "1"), ("AG", "A", "1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "AG", "0/1")], True),
+        ("male",   "chrX", 5_000_000, [("AG", "TG,A", "1/2")], True),
+        # A 1/2 split with "bcftools norm -m -both --multi-overlaps .": in a haploid
+        # sample, no telling whether both alleles are on the one chromosome
+        ("male",   "chrX", 5_000_000, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("male",   "chrY", 2_700_000, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "G", "1/1"), ("A", "AT", "./1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "G", "./1"), ("A", "G", "1")], False),
+        ("female", "chrM", 100, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("female", "chr1", 1000, [("A", "G", "1/."), ("A", "AT", "./1")], False),
+        ("female", "chr1", 1000, [("A", "G", "1/."), ("A", "C", "./1")], False),
+        ("female", "chr1", 1000, [("A", "G", "1/1"), ("A", "AT", "./1")], False),
+        # A 1/1/2 split in the same way
+        ("female", "chr1", 1000, [("A", "G", "1/1/."), ("A", "AT", "././1")], True),
+        # chrM: both in every mtDNA copy, or next to a heteroplasmic call
+        ("female", "chrM", 100, [("A", "T", "1/1"), ("A", "AG", "1")], False),
+        ("female", "chrM", 100, [("A", "T", "0/1"), ("A", "AG", "0/1")], True),
+        ("female", "chrM", 100, [("A", "T", "1/1"), ("A", "AG", "0/1")], True),
+        ("female", "chrM", 100, [("AG", "TG,A", "1/2")], True),
+    ])
+    def test_snv_and_indel_counted_apart(self, tmp_path, sex, chrom, pos, records, failed):
+        """They can usually lie on one chromosome, so together they may exceed the ploidy.
+
+        Only the lengths tell them apart: whether a pair really fits is not checked."""
+        vcf = tmp_path / "s0.vcf"
+        _write_vcf(vcf, "S0", [(chrom, pos, *record) for record in records])
+        out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")
+        assert inconsistent == ([f"{chrom}:{pos}"] if failed else [])
+        assert set(pq.read_table(out)["filter_pass"].to_pylist()) == {not failed}
 
 
 # ---------------------------------------------------------------------------
@@ -1003,3 +1074,36 @@ class TestWriteSqliteAndManifest:
         manifest = json.loads((tmp_path / "manifest.json").read_text())
         assert manifest["db_version"] == "2.5"
         assert manifest["genome_build"] == "GRCh38"
+
+
+# ---------------------------------------------------------------------------
+# A file that cannot be read is an error, not a missing chromosome
+# ---------------------------------------------------------------------------
+
+def _truncate(path):
+    path.write_bytes(path.read_bytes()[:-20])
+
+
+@pytest.fixture
+def two_chroms(tmp_path):
+    for i in range(2):
+        _write_parquet(tmp_path / f"sample_{i}.parquet", [
+            ("chr1", 1000, "A", "T", 1, i), ("chrX", 2000, "G", "C", 1, i)])
+    return tmp_path
+
+
+def test_unreadable_chromosome_is_an_error(two_chroms):
+    consolidated = consolidate_temp_files(str(two_chroms))
+    for path in (two_chroms / "consolidated" / "chrom=chrX").iterdir():
+        _truncate(path)
+    with pytest.raises(duckdb.Error):
+        build_all_parquets(str(two_chroms), str(two_chroms / "variants"), n_workers=1,
+                           consolidated_path=consolidated)
+
+
+def test_unreadable_sample_is_an_error(two_chroms):
+    _truncate(two_chroms / "sample_1.parquet")
+    with pytest.raises(duckdb.Error):
+        get_chroms_in_temp_files(str(two_chroms))
+    with pytest.raises(duckdb.Error):
+        _get_chroms_from_file(str(two_chroms / "sample_1.parquet"))

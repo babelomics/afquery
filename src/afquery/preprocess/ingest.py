@@ -9,7 +9,7 @@ import tqdm
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..constants import MITO_CHROM, normalize_allele, normalize_chrom
+from ..constants import MITO_CHROM, SEX_CHROMS, normalize_allele, normalize_chrom
 from ..models import Sample
 from ..ploidy import sample_ploidy
 
@@ -31,6 +31,10 @@ INGEST_SCHEMA = pa.schema([
 # ALT values that stand for "some other allele": an overlapping deletion, or any
 # allele not listed (gVCF)
 _PLACEHOLDER_ALTS = frozenset({"*", "<*>", "<NON_REF>"})
+
+
+# Where some samples or all of them have a single copy
+_HAPLOID_CHROMS = frozenset([*SEX_CHROMS, MITO_CHROM])
 
 
 class IngestError(RuntimeError):
@@ -69,6 +73,8 @@ def _is_inconsistent(
     alts: list[str],
     gt_acs: list[int],
     hets: list[bool],
+    partials: list[bool],
+    gt_sizes: list[int],
     not_carried: set[tuple[str, str]],
     ploidy: int,
     chrom: str,
@@ -77,15 +83,28 @@ def _is_inconsistent(
 
     Either they carry more alleles than it has, or a repeated record disagrees.
 
-    A diploid sample carries two copies at most. A haploid one carries a single
-    allele, so on chrX outside the PARs and on chrY a call naming two different
-    alleles cannot be read as a haploid genotype: neither two ALT alleles (1/2)
-    nor REF and ALT (0/1, a heterozygous call in a male). A homozygous call
+    A SNV and an indel that start at the same position can usually lie on the same
+    chromosome: the indel changes what follows the base they share. So
+    substitutions (ALT as long as REF) and indels are counted apart, and neither
+    may exceed the ploidy. Comparing lengths is safe for untrimmed alleles too, as
+    trimming shortens REF and ALT alike. Only lengths are compared: some of the
+    pairs accepted do not fit on one chromosome as written, such as C>T with C>TT,
+    where the second also replaces the shared base.
+
+    In a diploid sample each kind has two copies at most. A haploid one carries a
+    single allele of each, and on chrX outside the PARs and on chrY a call naming
+    two different alleles cannot be read as a haploid genotype: neither two ALT
+    alleles (1/2) nor REF and ALT (0/1, a heterozygous call in a male). A homozygous call
     (1/1) names one allele and is read as haploid, but not one of three copies or
-    more, which no caller writes for a haploid or diploid sample. chrM is haploid too, but there
-    a 0/1 call is heteroplasmy, a mix of mtDNA copies, and only two ALT alleles
-    are inconsistent. ``hets`` flags the records whose GT names two different
-    alleles. Alleles are told apart by REF and ALT.
+    more, which no caller writes for a haploid or diploid sample. chrM is haploid
+    too, but there a 0/1 call is heteroplasmy, a mix of mtDNA copies, and is
+    inconsistent only next to another ALT allele, as in 1/2. ``hets`` flags the
+    records whose GT names two different alleles, and ``partials`` those that carry
+    the allele and have a missing one. A 1/2 may be split into 1/. and ./1, so two
+    alleles are inconsistent in a haploid sample if any of their GTs is partial. In
+    a diploid one they are the two copies of the 1/2. ``gt_sizes`` holds the ploidy
+    of each GT: with three or more, as in 1/1/2, the alleles are on different
+    chromosomes and all count together. Alleles are told apart by REF and ALT.
 
     A repeated record counts once if it agrees; if not, there is no telling which is
     right. In a diploid sample the copies of the allele must match (0/0, 0/1 and 1/1
@@ -100,12 +119,19 @@ def _is_inconsistent(
             disagree |= copies.setdefault((ref, alt), ac) != ac
     if ploidy in (1, 2) and not not_carried.isdisjoint(copies):
         return True
+    indels = [allele for allele in copies if len(allele[0]) != len(allele[1])]
     if ploidy == 1:
-        if chrom != MITO_CHROM and any(hets):
+        if any(hets) and chrom != MITO_CHROM:
             return True
-        return len(copies) > 1 or max(gt_acs, default=0) > 2
+        if len(copies) > 1 and (any(hets) or any(partials)):
+            return True
+        return len(indels) > 1 or len(copies) - len(indels) > 1 or max(gt_acs, default=0) > 2
     if ploidy == 2:
-        return disagree or sum(copies.values()) > 2
+        total = sum(copies.values())
+        if disagree or total <= 2:
+            return disagree
+        n_indel = sum(copies[allele] for allele in indels)
+        return n_indel > 2 or total - n_indel > 2 or max(gt_sizes) > 2
     return False  # no allele here (chrY in a female, or a chrY PAR): never eligible
 
 
@@ -132,9 +158,9 @@ def ingest_sample(
     """Parse one VCF, write Parquet file.
 
     A position where the sample's calls carry more alleles than its ploidy
-    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male), or a repeated
-    record has different genotypes, has no usable genotype: all its calls there are
-    recorded as failed.
+    allows (e.g. a 1/2 or a 0/1 call on chrX non-PAR in a male; SNVs and indels
+    are counted apart), or a repeated record has different genotypes, has no
+    usable genotype: all its calls there are recorded as failed.
 
     Returns (output_path, elapsed_seconds, positions recorded as failed for
     that reason, as "chrom:pos").
@@ -154,9 +180,11 @@ def ingest_sample(
     dps: list[int | None] = []
     gqs: list[int | None] = []
     quals: list[float | None] = []
-    # Per record: does the GT name two different alleles? Read by the ploidy
-    # check only, not stored.
+    # Per record: does the GT name two different alleles, does it have a missing one,
+    # and how many has it in all? Read by the ploidy check only, not stored.
     hets: list[bool] = []
+    partials: list[bool] = []
+    gt_sizes: list[int] = []
     # Alleles of the current position with no copies in a complete genotype. A
     # hom-ref call has no row, and is only read to check repeated records.
     not_carried: set[tuple[str, str]] = set()
@@ -167,12 +195,17 @@ def ingest_sample(
     site_start = 0
 
     def close_site() -> None:
-        if site is None:
+        # Most positions have one call, and one of an autosome cannot be inconsistent
+        # by itself unless it has three copies
+        n_calls = len(chroms) - site_start
+        if n_calls == 0 or (n_calls == 1 and not not_carried and gt_acs[-1] <= 2
+                            and site[0] not in _HAPLOID_CHROMS):
             return
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
         if _is_inconsistent(
             refs[site_start:], alts[site_start:], gt_acs[site_start:],
-            hets[site_start:], not_carried, ploidy, site[0],
+            hets[site_start:], partials[site_start:], gt_sizes[site_start:],
+            not_carried, ploidy, site[0],
         ):
             for i in range(site_start, len(filter_passes)):
                 filter_passes[i] = False
@@ -214,6 +247,8 @@ def ingest_sample(
                     alts.append(alt_str)
                     gt_acs.append(0)
                     hets.append(False)
+                    partials.append(False)
+                    gt_sizes.append(len(gt) - 1)
                     sample_ids.append(sample_id)
                     filter_passes.append(False)
                     dps.append(dp_val)
@@ -234,6 +269,8 @@ def ingest_sample(
             alts.append(alt_str)
             gt_acs.append(ac)
             hets.append(het)
+            partials.append(not complete)
+            gt_sizes.append(len(gt) - 1)
             sample_ids.append(sample_id)
             filter_passes.append(fp)
             dps.append(dp_val)

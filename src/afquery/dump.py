@@ -167,7 +167,7 @@ def _discover_flat_buckets(flat_path, pos_start, pos_end):
     where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
     sql = (
         f"SELECT DISTINCT CAST(pos AS BIGINT) // {BUCKET_SIZE} AS bid"
-        f" FROM read_parquet(?)"
+        f" FROM read_parquet(?, hive_partitioning=false)"
         f" {where_clause}"
         f" ORDER BY 1"
     )
@@ -220,7 +220,7 @@ def _dump_bucket_worker(
     cols = ", ".join(engine._bitmap_cols(with_pos=True))
     sql = (
         f"SELECT {cols}"
-        f" FROM read_parquet(?)"
+        f" FROM read_parquet(?, hive_partitioning=false)"
         f" {where_clause}"
     )
 
