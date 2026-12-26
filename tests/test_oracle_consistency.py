@@ -280,6 +280,10 @@ def test_snv_and_indel_at_one_position_match_oracle(tmp_path):
                                 ("chrX", X, *SNV, "1"), ("chrX", X, *INS, "1/1")]),
         "X_HET":    ("male",   [("chrX", X, *SNV, "1"), ("chrX", X, *INS, "0/1")]),
         "MT_HET":   ("female", [("chrM", M, *SNV, "0/1"), ("chrM", M, *INS, "0/1")]),
+        # A 1/2 split leaving the other allele as missing
+        "X_SPLIT":  ("male",   [("chrX", X, *SNV, "1/."), ("chrX", X, *INS, "./1")]),
+        "MT_SPLIT": ("female", [("chr1", A, *SNV, "1/."), ("chr1", A, *INS, "./1"),
+                                ("chrM", M, *SNV, "1/."), ("chrM", M, *INS, "./1")]),
     }
     db = tmp_path / "db"
     run_preprocess(manifest_path=str(_write_cohort(tmp_path, first)), output_dir=str(db),
@@ -291,15 +295,19 @@ def test_snv_and_indel_at_one_position_match_oracle(tmp_path):
 
     database = Database(str(db))
     by_allele = {(r.variant.ref, r.variant.alt): r for r in database.query("chr1", A)}
-    # HOM_BOTH 2 + HOM_HET 1 + HET_HET 1 + SNV 1 + HEMI 2, out of 8 called samples
-    assert (by_allele[SNV].AC, by_allele[SNV].AN, by_allele[SNV].N_FAIL) == (7, 16, 1)
-    assert (by_allele[SNV].N_HET, by_allele[SNV].N_HOM_ALT) == (3, 2)
-    assert (by_allele[DEL].AC, by_allele[INS].AC) == (4, 2)
-    # SNV 1, REF 2, X_HET 2, MT_HET 2: AN is less than AC_REF + the sum of AC
-    assert {r.AC_REF for r in by_allele.values()} == {7}
+    # HOM_BOTH 2 + HOM_HET 1 + HET_HET 1 + SNV 1 + HEMI 2 + MT_SPLIT 1, out of 10
+    # called samples
+    assert (by_allele[SNV].AC, by_allele[SNV].AN, by_allele[SNV].N_FAIL) == (8, 20, 1)
+    assert (by_allele[SNV].N_HET, by_allele[SNV].N_HOM_ALT) == (4, 2)
+    assert (by_allele[DEL].AC, by_allele[INS].AC) == (4, 3)
+    # SNV 1, and 2 of REF, X_HET, MT_HET and X_SPLIT: AN is less than AC_REF + the
+    # sum of AC
+    assert {r.AC_REF for r in by_allele.values()} == {9}
     # Only HEMI and SNV are called on chrX among the carriers; HEMI has no REF left
     assert {r.AC_REF for r in database.query("chrX", X, sex="male")} == {1}
     assert {(r.AC, r.N_HEMI) for r in database.query("chrX", X, sex="male")} == {(2, 2), (1, 1)}
+    assert {r.N_FAIL for r in database.query("chrX", X)} == {2}      # X_HET, X_SPLIT
+    assert {r.N_FAIL for r in database.query("chrM", M)} == {2}      # MT_HET, MT_SPLIT
 
     out = io.StringIO()
     database.dump(output=out, by_sex=True)
@@ -311,7 +319,7 @@ def test_snv_and_indel_at_one_position_match_oracle(tmp_path):
     write_vcf(str(tmp_path / "in.vcf"), "Q", [("chr1", A, *SNV, "0/1")])
     database.annotate_vcf(str(tmp_path / "in.vcf"), str(tmp_path / "out.vcf"))
     [v] = cyvcf2.VCF(str(tmp_path / "out.vcf"))
-    assert (v.INFO["AFQUERY_AC"], v.INFO["AFQUERY_AN"], v.INFO["AFQUERY_AC_REF"]) == (7, 16, 7)
+    assert (v.INFO["AFQUERY_AC"], v.INFO["AFQUERY_AN"], v.INFO["AFQUERY_AC_REF"]) == (8, 20, 9)
 
 
 def test_sex_chromosome_cohort_matches_oracle(tmp_path):

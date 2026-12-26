@@ -55,6 +55,8 @@ class Cohort:
         self.calls: dict[tuple[str, int, str, str], dict[str, str]] = {}
         # (chrom, pos, sample) where a record's GT names two different alleles
         self.het_gt: set[tuple[str, int, str]] = set()
+        # (chrom, pos, sample) where a record carries an ALT and a missing allele
+        self.partial_gt: set[tuple[str, int, str]] = set()
         # tech -> list of (chrom, start_1based, end_1based); None means whole genome
         self.regions: dict[str, list[tuple[str, int, int]] | None] = {}
 
@@ -100,6 +102,8 @@ class Cohort:
                 key = (chrom, pos, ref, one_alt)
                 if n > 0 and len(set(alleles)) > 1:
                     self.het_gt.add((chrom, pos, sample))
+                if n > 0 and "." in gt.replace("|", "/").split("/"):
+                    self.partial_gt.add((chrom, pos, sample))
                 if not passed and not alleles:
                     self.calls.setdefault(key, {})[sample] = "fail"
                 elif n == 0:
@@ -113,9 +117,10 @@ class Cohort:
         """A position where the sample's calls carry more alleles than its
         ploidy allows has no usable genotype: all its calls there fail.
 
-        A SNV and an indel starting at one position can share a chromosome, so
+        A SNV and an indel starting at one position can usually share a chromosome, so
         ALTs as long as their REF and the rest are counted apart, each up to the
-        ploidy.
+        ploidy. Not in a haploid sample if a GT has a missing allele: it may be a
+        split 1/2, written 1/. and ./1.
 
         A haploid sample has one allele, so on chrX non-PAR and chrY a call
         naming two different alleles (1/2, or 0/1 in a male) fails. On chrM a
@@ -134,6 +139,8 @@ class Cohort:
             indels = [k for k in carried if len(k[2]) != len(k[3])]
             if self.is_haploid(sample, chrom, pos):
                 over = len(same_length) > 1 or len(indels) > 1 or (
+                    len(carried) > 1 and (chrom, pos, sample) in self.partial_gt
+                ) or (
                     (chrom != "chrM" or len(carried) > 1)
                     and (chrom, pos, sample) in self.het_gt
                 )

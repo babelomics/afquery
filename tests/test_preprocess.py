@@ -529,6 +529,9 @@ class TestIngest:
         ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "AG,AGG", "1/2")], False),
         ("female", "chrX", 5_000_000, [("A", "T", "1/1"), ("A", "AG", "0/1")], False),
         ("male",   "chrX", 100_000,   [("A", "T", "1/1"), ("A", "AG", "0/1")], False),  # PAR
+        # Accepted by length, though the indel also replaces or deletes a changed base
+        ("female", "chr1", 1000, [("C", "T", "1/1"), ("C", "TT", "0/1")], False),
+        ("female", "chr1", 1000, [("AT", "GC", "1/1"), ("AT", "A", "0/1")], False),
         # Three copies of one kind
         ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "G", "0/1"), ("A", "AG", "0/1")], True),
         ("female", "chr1", 1000, [("A", "AG", "1/1"), ("AG", "A", "0/1")], True),
@@ -553,6 +556,18 @@ class TestIngest:
         ("male",   "chrX", 5_000_000, [("A", "AG", "1"), ("AG", "A", "1")], True),
         ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "AG", "0/1")], True),
         ("male",   "chrX", 5_000_000, [("AG", "TG,A", "1/2")], True),
+        # A 1/2 split with "bcftools norm -m -both --multi-overlaps .": in a haploid
+        # sample, no telling whether both alleles are on the one chromosome
+        ("male",   "chrX", 5_000_000, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("male",   "chrY", 2_700_000, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "G", "1/1"), ("A", "AT", "./1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "G", "./1"), ("A", "G", "1")], False),
+        ("female", "chrM", 100, [("A", "G", "1/."), ("A", "AT", "./1")], True),
+        ("female", "chr1", 1000, [("A", "G", "1/."), ("A", "AT", "./1")], False),
+        ("female", "chr1", 1000, [("A", "G", "1/."), ("A", "C", "./1")], False),
+        ("female", "chr1", 1000, [("A", "G", "1/1"), ("A", "AT", "./1")], False),
+        # A 1/1/2 split in the same way
+        ("female", "chr1", 1000, [("A", "G", "1/1/."), ("A", "AT", "././1")], True),
         # chrM: both in every mtDNA copy, or next to a heteroplasmic call
         ("female", "chrM", 100, [("A", "T", "1/1"), ("A", "AG", "1")], False),
         ("female", "chrM", 100, [("A", "T", "0/1"), ("A", "AG", "0/1")], True),
@@ -560,7 +575,9 @@ class TestIngest:
         ("female", "chrM", 100, [("AG", "TG,A", "1/2")], True),
     ])
     def test_snv_and_indel_counted_apart(self, tmp_path, sex, chrom, pos, records, failed):
-        """They can lie on one chromosome, so together they may exceed the ploidy."""
+        """They can usually lie on one chromosome, so together they may exceed the ploidy.
+
+        Only the lengths tell them apart: whether a pair really fits is not checked."""
         vcf = tmp_path / "s0.vcf"
         _write_vcf(vcf, "S0", [(chrom, pos, *record) for record in records])
         out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")

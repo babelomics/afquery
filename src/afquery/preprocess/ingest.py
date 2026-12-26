@@ -69,6 +69,7 @@ def _is_inconsistent(
     alts: list[str],
     gt_acs: list[int],
     hets: list[bool],
+    partials: list[bool],
     gt_sizes: list[int],
     not_carried: set[tuple[str, str]],
     ploidy: int,
@@ -78,11 +79,13 @@ def _is_inconsistent(
 
     Either they carry more alleles than it has, or a repeated record disagrees.
 
-    A SNV and an indel that start at the same position can lie on the same
+    A SNV and an indel that start at the same position can usually lie on the same
     chromosome: the indel changes what follows the base they share. So
     substitutions (ALT as long as REF) and indels are counted apart, and neither
     may exceed the ploidy. Comparing lengths is safe for untrimmed alleles too, as
-    trimming shortens REF and ALT alike.
+    trimming shortens REF and ALT alike. Only lengths are compared: some of the
+    pairs accepted do not fit on one chromosome as written, such as C>T with C>TT,
+    where the second also replaces the shared base.
 
     In a diploid sample each kind has two copies at most. A haploid one carries a
     single allele of each, and on chrX outside the PARs and on chrY a call naming
@@ -92,8 +95,11 @@ def _is_inconsistent(
     more, which no caller writes for a haploid or diploid sample. chrM is haploid
     too, but there a 0/1 call is heteroplasmy, a mix of mtDNA copies, and is
     inconsistent only next to another ALT allele, as in 1/2. ``hets`` flags the
-    records whose GT names two different alleles, and ``gt_sizes`` holds how many
-    alleles each GT names: with three or more, as in 1/1/2, they are on different
+    records whose GT names two different alleles, and ``partials`` those that carry
+    the allele and have a missing one. A 1/2 may be split into 1/. and ./1, so two
+    alleles are inconsistent in a haploid sample if any of their GTs is partial. In
+    a diploid one they are the two copies of the 1/2. ``gt_sizes`` holds the ploidy
+    of each GT: with three or more, as in 1/1/2, the alleles are on different
     chromosomes and all count together. Alleles are told apart by REF and ALT.
 
     A repeated record counts once if it agrees; if not, there is no telling which is
@@ -111,7 +117,9 @@ def _is_inconsistent(
         return True
     indels = [allele for allele in copies if len(allele[0]) != len(allele[1])]
     if ploidy == 1:
-        if any(hets) and (chrom != MITO_CHROM or len(copies) > 1):
+        if any(hets) and chrom != MITO_CHROM:
+            return True
+        if len(copies) > 1 and (any(hets) or any(partials)):
             return True
         return len(indels) > 1 or len(copies) - len(indels) > 1 or max(gt_acs, default=0) > 2
     if ploidy == 2:
@@ -168,9 +176,10 @@ def ingest_sample(
     dps: list[int | None] = []
     gqs: list[int | None] = []
     quals: list[float | None] = []
-    # Per record: does the GT name two different alleles, and how many does it name
-    # in all? Read by the ploidy check only, not stored.
+    # Per record: does the GT name two different alleles, does it have a missing one,
+    # and how many has it in all? Read by the ploidy check only, not stored.
     hets: list[bool] = []
+    partials: list[bool] = []
     gt_sizes: list[int] = []
     # Alleles of the current position with no copies in a complete genotype. A
     # hom-ref call has no row, and is only read to check repeated records.
@@ -187,7 +196,8 @@ def ingest_sample(
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
         if _is_inconsistent(
             refs[site_start:], alts[site_start:], gt_acs[site_start:],
-            hets[site_start:], gt_sizes[site_start:], not_carried, ploidy, site[0],
+            hets[site_start:], partials[site_start:], gt_sizes[site_start:],
+            not_carried, ploidy, site[0],
         ):
             for i in range(site_start, len(filter_passes)):
                 filter_passes[i] = False
@@ -229,7 +239,8 @@ def ingest_sample(
                     alts.append(alt_str)
                     gt_acs.append(0)
                     hets.append(False)
-                    gt_sizes.append(0)
+                    partials.append(False)
+                    gt_sizes.append(len(gt) - 1)
                     sample_ids.append(sample_id)
                     filter_passes.append(False)
                     dps.append(dp_val)
@@ -250,7 +261,8 @@ def ingest_sample(
             alts.append(alt_str)
             gt_acs.append(ac)
             hets.append(het)
-            gt_sizes.append(len(alleles))
+            partials.append(not complete)
+            gt_sizes.append(len(gt) - 1)
             sample_ids.append(sample_id)
             filter_passes.append(fp)
             dps.append(dp_val)

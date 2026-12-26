@@ -581,8 +581,8 @@ class QueryEngine:
         alleles counted in AN, that is, those not taken by any allele stored there,
         whatever its REF, including alleles no eligible sample carries. It is
         the same for every allele of the position, and AN = AC_REF + the sum of AC
-        over them unless a sample carries more ALT copies than its ploidy, as a SNV
-        and an indel on one chromosome do. Such a sample has no reference allele,
+        over them unless a sample carries more ALT copies than its ploidy, as with
+        a SNV and an indel at one position. Such a sample has no reference allele,
         and takes no more alleles than it has. Samples counted in AN without a
         called genotype (N_NO_COVERAGE, and failed calls under ``fail_as_ref``)
         count as reference.

@@ -144,7 +144,7 @@ alleles is counted in `N_FAIL` on every line. Sites are defined by position what
 alleles, so after normalization an insertion, a deletion and a SNV starting at
 the same position share AN, `AC_REF` and `N_FAIL`.
 
-A SNV and an indel at one position can lie on the same chromosome, which then
+A SNV and an indel at one position can be on the same chromosome, which then
 adds one to the AC of each but one to AN. AFQuery does not store the phase, so it
 takes each ALT copy to be on a different chromosome while the sample has enough
 of them. A sample with more ALT copies than chromosomes, such as `1/1` for the SNV
