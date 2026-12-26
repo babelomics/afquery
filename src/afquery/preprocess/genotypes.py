@@ -22,6 +22,21 @@ BYTES_PER_CALL = 200
 _UNITS = {"bytes": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40}
 
 
+def check_memory_limit(value: str) -> None:
+    """Raise ValueError if DuckDB does not accept a memory limit."""
+    con = storage.connect()
+    try:
+        if value:
+            con.execute(f"SET memory_limit='{value}'")
+    except duckdb.Error as exc:
+        raise ValueError(
+            f"Invalid memory limit '{value}': it must be a number and a unit, such as 512MB or "
+            "2GB, or a percentage of the memory of the machine, such as 5%"
+        ) from exc
+    finally:
+        con.close()
+
+
 def _part_calls(con: duckdb.DuckDBPyConnection) -> int:
     """Calls that can be gathered at once within the memory limit of the connection."""
     # DuckDB writes any limit it accepts ('2GB', '50%') as, for example, '1.8 GiB'

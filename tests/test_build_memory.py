@@ -8,9 +8,11 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from click.testing import CliRunner
 from pyroaring import BitMap
 
 from afquery.bitmaps import serialize
+from afquery.cli import cli
 from afquery.preprocess import build, run_preprocess
 from afquery.preprocess.build import (
     build_all_parquets, build_chromosome_parquet, consolidate_temp_files,
@@ -320,3 +322,24 @@ def test_update_is_the_same_whatever_the_size_of_the_parts(tmp_path, monkeypatch
         results.append((stats, _files(db / "variants")))
     assert len(copies) == 2 and results[0][0]["updated_variants"] > 0
     assert results[1] == results[0] and results[2] == results[0]
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "2", "0.5", "2 XB", "150%"])
+def test_invalid_memory_limit_stops_before_reading_anything(tmp_path, value):
+    with pytest.raises(ValueError, match="512MB"):
+        run_preprocess(str(tmp_path / "manifest.tsv"), str(tmp_path / "db"), "GRCh38", build_memory=value)
+    result = CliRunner().invoke(cli, [
+        "create-db", "--manifest", str(tmp_path / "manifest.tsv"), "--output-dir", str(tmp_path / "db"),
+        "--genome-build", "GRCh38", "--build-memory", value])
+    assert result.exit_code == 2
+    assert "--build-memory" in result.output and f"'{value}'" in result.output
+    assert not (tmp_path / "db").exists()
+
+
+@pytest.mark.parametrize("value", ["2GB", "2gb", "1.5 GiB", "512MB", "2G", "50%", "none", "-1", ""])
+def test_valid_memory_limits(tmp_path, value):
+    _write_vcf(tmp_path / "a.vcf", "a", [("chr1", 1000, "A", "C", "0/1")])
+    (tmp_path / "manifest.tsv").write_text(
+        f"sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\na\tmale\tWGS\t{tmp_path}/a.vcf\tx\n")
+    run_preprocess(str(tmp_path / "manifest.tsv"), str(tmp_path / "db"), "GRCh38", threads=1, build_memory=value)
+    assert (tmp_path / "db" / "variants" / "chr1" / "bucket_0.parquet").exists()

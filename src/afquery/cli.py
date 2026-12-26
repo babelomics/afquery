@@ -623,13 +623,22 @@ def version_set(db, new_version):
     click.echo(f"Database version set to: {new_version}")
 
 
+def _memory_limit(ctx, param, value: str) -> str:
+    from .preprocess.genotypes import check_memory_limit
+    try:
+        check_memory_limit(value)
+    except ValueError as e:
+        raise click.BadParameter(str(e))
+    return value
+
+
 @cli.command("create-db")
 @click.option("--manifest",     required=True, help="Path to TSV manifest file. An optional padding_bp column adds, per sample, that many bases to each side of the capture regions (default 0; samples of one technology may differ; values above 0 are an error for WGS).")
 @click.option("--output-dir",   required=True, help="Path to output database directory.")
 @click.option("--genome-build", required=True, type=click.Choice(["GRCh37", "GRCh38"]), help="Reference genome build. Options: GRCh37, GRCh38.")
 @click.option("--threads",      default=None, type=int, help="Number of worker threads for parallel processing. (default: all available CPU cores)")
 @click.option("--build-threads", default=None, type=int, help="Max parallel workers for the build phase. (default: min(cpu_count, n_buckets))")
-@click.option("--build-memory", default="2GB", help="Memory limit per build worker. Genotypes that do not fit are built in parts. (default: 2GB)")
+@click.option("--build-memory", default="2GB", callback=_memory_limit, help="Memory limit per build worker. Genotypes that do not fit are built in parts. (default: 2GB)")
 @click.option("--tmp-dir",      default=None, help="Temporary directory for intermediate files. (default: {output_dir}/.tmp_preprocess)")
 @click.option("--bed-dir",      default=None, help="Directory with one <tech_name>.bed per non-WGS technology. The padding_bp of each sample widens these regions.")
 @click.option("--force", is_flag=True, default=False, help="Delete the database or partial results in --output-dir and start from scratch. (default: False)")

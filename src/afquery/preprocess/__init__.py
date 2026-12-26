@@ -12,6 +12,7 @@ from ..bitmaps import serialize, build_sex_bitmaps, build_phenotype_bitmaps, bui
 from ..constants import VALID_GENOME_BUILDS
 from ..models import Sample, Technology
 from .build import build_all_parquets, consolidate_temp_files
+from .genotypes import check_memory_limit
 from .ingest import ingest_all
 from .manifest import parse_manifest
 from .regions import build_capture_indices
@@ -41,6 +42,8 @@ def run_preprocess(
         raise ValueError(
             f"Invalid genome_build '{genome_build}', must be one of {sorted(VALID_GENOME_BUILDS)}"
         )
+
+    check_memory_limit(build_memory)
 
     # Resolve threads: None → all available CPU cores
     effective_threads = max(1, os.cpu_count() or 1) if threads is None else max(1, threads)
