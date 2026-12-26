@@ -546,6 +546,10 @@ class TestIngest:
         # One record with a SNV and an indel says how both chromosomes are
         ("female", "chr1", 1000, [("AG", "TG,A", "1/2")], False),
         ("female", "chr1", 1000, [("AG", "TG,A", "1/1/2")], True),
+        # A single call, with one copy, two or three
+        ("female", "chr1", 1000, [("A", "T", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1/1")], True),
         # A repeated record that disagrees still fails
         ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "T", "1/1"), ("A", "AG", "0/1")], True),
         ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "AG", "0/1"), ("A", "AG", "0/0")], True),

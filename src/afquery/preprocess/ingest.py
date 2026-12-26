@@ -9,7 +9,7 @@ import tqdm
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from ..constants import MITO_CHROM, normalize_allele, normalize_chrom
+from ..constants import MITO_CHROM, SEX_CHROMS, normalize_allele, normalize_chrom
 from ..models import Sample
 from ..ploidy import sample_ploidy
 
@@ -31,6 +31,10 @@ INGEST_SCHEMA = pa.schema([
 # ALT values that stand for "some other allele": an overlapping deletion, or any
 # allele not listed (gVCF)
 _PLACEHOLDER_ALTS = frozenset({"*", "<*>", "<NON_REF>"})
+
+
+# Where some samples or all of them have a single copy
+_HAPLOID_CHROMS = frozenset([*SEX_CHROMS, MITO_CHROM])
 
 
 class IngestError(RuntimeError):
@@ -191,7 +195,11 @@ def ingest_sample(
     site_start = 0
 
     def close_site() -> None:
-        if site is None:
+        # Most positions have one call, and one of an autosome cannot be inconsistent
+        # by itself unless it has three copies
+        n_calls = len(chroms) - site_start
+        if n_calls == 0 or (n_calls == 1 and not not_carried and gt_acs[-1] <= 2
+                            and site[0] not in _HAPLOID_CHROMS):
             return
         ploidy = sample_ploidy(site[0], site[1], sex, genome_build)
         if _is_inconsistent(
