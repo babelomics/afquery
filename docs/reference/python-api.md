@@ -495,15 +495,16 @@ class QueryResult:
     N_HOM_REF: int           # Homozygous ref count (hemizygous for REF where haploid)
     N_FAIL: int              # Eligible samples with a failed call at the position (out of AC and AN)
     N_NO_COVERAGE: int       # Eligible samples whose tech lacks evidence (excluded from N_HOM_REF)
-    AC_REF: int              # Reference alleles at the position (AN minus the AC of every ALT there)
+    AC_REF: int              # Reference alleles at the position (alleles in AN not taken by any ALT there)
     AF_CI_LOW: float | None  # 95% Clopper-Pearson interval of AF (None unless ci=True)
     AF_CI_HIGH: float | None
     FAF95: float | None      # Filtering AF at 95% confidence; 0 if AC <= 1
 ```
 
-`AC_REF` is the same for every allele of a position, so
-`AN == AC_REF + sum(AC of the position's alleles)`, and the reference frequency
-is `AC_REF / AN`. `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95` come last and default to
+`AC_REF` is the same for every allele of a position.
+`AN == AC_REF + sum(AC of the position's alleles)`, except where a sample carries
+[more ALT copies than chromosomes](../getting-started/understanding-output.md#multi-allelic-sites).
+The reference frequency is `AC_REF / AN`. `AF_CI_LOW`, `AF_CI_HIGH` and `FAF95` come last and default to
 `None`, so positional construction of `QueryResult` keeps working. They are also
 `None` when AN is 0.
 

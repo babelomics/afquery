@@ -22,19 +22,15 @@ BATCH_IN_THRESHOLD = 10_000
 class SiteEvidence(NamedTuple):
     """Carriers of any allele at one position, pooled across its Parquet rows.
 
-    ``carried`` and ``copies`` are threshold layers used to sum AC over every
-    allele of the position without keeping one bitmap per allele. Layer k holds
-    the samples whose count exceeds k. ``carried`` counts the alleles a sample
-    carries (het or hom), which is what a haploid sample adds to the alleles of
-    the site; ``copies`` counts allele copies (1 per het, 2 per hom), which is
-    what a diploid sample adds. Summing ``|layer & S|`` over the layers gives
-    the total count over the samples S.
+    ``copies`` are threshold layers: layer k holds the samples that carry more
+    than k allele copies (1 per het, 2 per hom) summed over every allele of the
+    position. They give the reference copies left in each diploid sample without
+    keeping one bitmap per allele.
     """
     pass_bm: BitMap
     carrier_bm: BitMap
     fail_bm: BitMap
     quality_pass_bm: "BitMap | None"
-    carried: tuple[BitMap, ...] = ()
     copies: tuple[BitMap, ...] = ()
 
 
@@ -522,7 +518,6 @@ class QueryEngine:
         carrier_bm = BitMap()
         site_fail_bm = BitMap()
         quality_pass_bm = None
-        carried: list[BitMap] = []
         copies: list[BitMap] = []
         for het_bm, hom_bm, fail_bm, _filtered_bm, qp_bm in unpacked_rows:
             pass_bm |= het_bm | hom_bm
@@ -530,12 +525,11 @@ class QueryEngine:
             site_fail_bm |= fail_bm
             if qp_bm is not None:
                 quality_pass_bm = qp_bm if quality_pass_bm is None else quality_pass_bm | qp_bm
-            _add_to_layers(carried, het_bm | hom_bm)
             _add_to_layers(copies, het_bm)
             _add_to_layers(copies, hom_bm)
             _add_to_layers(copies, hom_bm)
         return SiteEvidence(pass_bm, carrier_bm, site_fail_bm, quality_pass_bm,
-                            tuple(carried), tuple(copies))
+                            tuple(copies))
 
     @classmethod
     def _site_evidence_by_pos(
@@ -584,10 +578,12 @@ class QueryEngine:
         short of n_eligible by exactly that number of samples.
 
         AC_REF is the number of reference alleles at the position among the
-        alleles counted in AN, that is, AN minus the AC of every allele stored there,
+        alleles counted in AN, that is, those not taken by any allele stored there,
         whatever its REF, including alleles no eligible sample carries. It is
-        the same for every allele of the position, so AN = AC_REF + the sum of
-        AC over the alleles of the position. Samples counted in AN without a
+        the same for every allele of the position, and AN = AC_REF + the sum of AC
+        over them unless a sample carries more ALT copies than its ploidy, as a SNV
+        and an indel on one chromosome do. Such a sample has no reference allele,
+        and takes no more alleles than it has. Samples counted in AN without a
         called genotype (N_NO_COVERAGE, and failed calls under ``fail_as_ref``)
         count as reference.
         """
@@ -605,13 +601,13 @@ class QueryEngine:
         in_AN = eligible if fail_as_ref else called
         AN = len(haploid_elig & in_AN) + 2 * len(diploid_elig & in_AN)
         if site is None:
-            site_AC = AC
+            taken = AC
         else:
-            haploid_called = haploid_elig & called
+            # At most one allele per haploid sample and two per diploid one
             diploid_called = diploid_elig & called
-            site_AC = (sum(len(layer & haploid_called) for layer in site.carried)
-                       + sum(len(layer & diploid_called) for layer in site.copies))
-        AC_REF = AN - site_AC
+            taken = (len(site.pass_bm & haploid_elig & called)
+                     + sum(len(layer & diploid_called) for layer in site.copies[:2]))
+        AC_REF = AN - taken
         het_cls, hom_cls, hemi_cls = classify_carriers(
             chrom, haploid_elig, diploid_elig, het_elig, hom_elig,
         )

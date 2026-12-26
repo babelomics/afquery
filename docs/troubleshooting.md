@@ -182,7 +182,9 @@ Look for warnings like `"Capture file missing for wes_v1"`. Rebuild with the BED
 
 **Cause:** The VCF gives the sample no single usable genotype there: it exceeds the sample's ploidy, or the variant is repeated with different genotypes (from 0.9.0, also `0/0` and `0/1`, which used to count as a carrier). The build log names the samples and positions.
 
-**Fix:** Keep the right record in the VCF and rebuild the database. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
+A database built with 0.9.0 or earlier also shows it where a sample carries a SNV and an indel that start at the same position, with more than two copies in all (or both in a haploid sample). That genotype is valid, because both can lie on one chromosome.
+
+**Fix:** Keep the right record in the VCF and rebuild the database. For a SNV and an indel, the VCF is right: rebuild with a version later than 0.9.0. `update-db` does not correct the samples already stored. See [What counts as a failed call](advanced/filter-pass-tracking.md#what-counts-as-a-failed-call).
 
 ---
 

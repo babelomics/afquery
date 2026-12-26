@@ -390,8 +390,8 @@ def annotate(db, input_vcf, output_vcf, phenotype, sex, tech, threads, verbose,
       AFQUERY_AC          allele count (per ALT)
       AFQUERY_AN          allele number (per site)
       AFQUERY_AF          allele frequency (per ALT)
-      AFQUERY_AC_REF      reference allele count, i.e. AN minus the AC of every
-                          allele stored at the position (per site)
+      AFQUERY_AC_REF      reference allele count, i.e. alleles in AN not taken by
+                          any ALT stored at the position (per site)
       AFQUERY_N_HET       heterozygous carrier count, diploid (per ALT)
       AFQUERY_N_HOM_ALT   homozygous alt count, diploid; every carrier on chrM (per ALT)
       AFQUERY_N_HEMI      hemizygous carrier count, males on chrX non-PAR and chrY (per ALT)
@@ -467,8 +467,8 @@ def dump(db, output, chrom, start, end, phenotype, sex, tech,
     Columns: chrom, pos, ref, alt, AC, AN, AF, AC_REF, n_eligible, N_HET,
     N_HOM_ALT, N_HEMI, N_HOM_REF, N_FAIL, N_NO_COVERAGE.
 
-    AC_REF is the reference allele count at the position (AN minus the AC of
-    every allele there), so each row carries everything needed for both the
+    AC_REF is the reference allele count at the position (the alleles in AN not
+    taken by any ALT there), so each row carries everything needed for both the
     alternate and the reference frequency.
 
     Supports disaggregation by sex (--by-sex), technology (--by-tech),

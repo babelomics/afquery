@@ -91,7 +91,7 @@ class QueryResult:
     N_HOM_REF: int = 0
     N_FAIL: int = 0
     N_NO_COVERAGE: int = 0
-    AC_REF: int = 0         # reference alleles at the position (AN minus the AC of every allele there)
+    AC_REF: int = 0         # reference alleles at the position (alleles in AN not taken by any ALT there)
     # Filled only when the query asks for them (ci=True), and None if AN == 0.
     # They assume independent alleles.
     AF_CI_LOW: float | None = None   # 95% Clopper-Pearson interval of AF

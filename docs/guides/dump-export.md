@@ -68,8 +68,8 @@ Base columns (always present):
 chrom,pos,ref,alt,AC,AN,AF,AC_REF,n_eligible,N_HET,N_HOM_ALT,N_HEMI,N_HOM_REF,N_FAIL,N_NO_COVERAGE
 ```
 
-`AC_REF` is the number of reference alleles at the position, that is, `AN`
-minus the `AC` of every alt allele stored there, whatever its REF. Alleles
+`AC_REF` is the number of reference alleles at the position, that is, the
+alleles in `AN` not taken by any alt allele stored there, whatever its REF. Alleles
 whose row is left out of the dump are subtracted as well. `AC_REF` is the same
 on every row of a position, so each row holds both the allele frequency
 (`AC / AN`) and the reference frequency (`AC_REF / AN`). At a multi-allelic

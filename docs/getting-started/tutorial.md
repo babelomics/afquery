@@ -86,7 +86,7 @@ Every query result includes the following fields:
 | **AC** | Allele count — alt allele copies in eligible samples |
 | **AN** | Allele number — total alleles examined (adjusted for coverage and ploidy) |
 | **AF** | Allele frequency — `AC / AN` |
-| **AC_REF** | Reference allele count at the position — `AN` minus the AC of every alt allele stored there. At a biallelic site it is `AN − AC`; the reference frequency is `AC_REF / AN` |
+| **AC_REF** | Reference allele count at the position — the alleles in `AN` not taken by any alt allele stored there. At a biallelic site it is `AN − AC`; the reference frequency is `AC_REF / AN` |
 | **n_eligible** | Eligible samples at this position — those passing the metadata filters *and* covered here. Ploidy is applied afterwards, to AN. Here, 10 = no filter applied and every sample is covered. |
 | **N_HET** | Eligible samples heterozygous for the alt allele |
 | **N_HOM_ALT** | Eligible samples homozygous for the alt allele |

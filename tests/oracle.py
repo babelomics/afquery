@@ -113,10 +113,14 @@ class Cohort:
         """A position where the sample's calls carry more alleles than its
         ploidy allows has no usable genotype: all its calls there fail.
 
+        A SNV and an indel starting at one position can share a chromosome, so
+        ALTs as long as their REF and the rest are counted apart, each up to the
+        ploidy.
+
         A haploid sample has one allele, so on chrX non-PAR and chrY a call
         naming two different alleles (1/2, or 0/1 in a male) fails. On chrM a
-        0/1 call is heteroplasmy and counts as a carrier; only two ALT alleles
-        fail there."""
+        0/1 call is heteroplasmy and counts as a carrier; it fails there next to
+        another ALT allele."""
         by_site: dict[tuple[str, int], list[tuple[str, int, str, str]]] = {}
         for key, site_calls in self.calls.items():
             if sample in site_calls:
@@ -126,12 +130,18 @@ class Cohort:
             carried = [k for k, st in zip(keys, states) if st in ("het", "hom")]
             if not self.has_locus(sample, chrom, pos):
                 continue
+            same_length = [k for k in carried if len(k[2]) == len(k[3])]
+            indels = [k for k in carried if len(k[2]) != len(k[3])]
             if self.is_haploid(sample, chrom, pos):
-                over = len({k[2:] for k in carried}) > 1 or (
-                    chrom != "chrM" and (chrom, pos, sample) in self.het_gt
+                over = len(same_length) > 1 or len(indels) > 1 or (
+                    (chrom != "chrM" or len(carried) > 1)
+                    and (chrom, pos, sample) in self.het_gt
                 )
             else:
-                over = sum(2 if st == "hom" else 1 for st in states if st in ("het", "hom")) > 2
+                over = any(
+                    sum(2 if self.calls[k][sample] == "hom" else 1 for k in kind) > 2
+                    for kind in (same_length, indels)
+                )
             if over:
                 for k in keys:
                     self.calls[k][sample] = "fail"
@@ -209,12 +219,13 @@ class Cohort:
             AN += ploidy
             # Reference copies are the sample's alleles not taken by any ALT
             # stored at the position, whatever its REF. A haploid sample has
-            # one allele, taken by whichever ALT it carries.
+            # one allele, taken by whichever ALT it carries. A SNV and an indel
+            # can take the same one, so there may be more copies than alleles.
             carried = [st for st in (c.get(s) for c in site.values()) if st in ("het", "hom")]
             if haploid:
-                ac_ref += ploidy - len(carried)
+                ac_ref += max(0, ploidy - len(carried))
             else:
-                ac_ref += ploidy - sum(2 if st == "hom" else 1 for st in carried)
+                ac_ref += max(0, ploidy - sum(2 if st == "hom" else 1 for st in carried))
             state = calls.get(s)
             if state not in ("het", "hom"):
                 continue

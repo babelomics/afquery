@@ -59,7 +59,10 @@ call at the position, and should be reported as unavailable rather than as 0.
 
 The identity `AN = AC_REF + ΣAC`, with `AC` summed over every allele stored at
 the position (including alleles that have no row in the dump), holds in every
-group and in any selection of groups.
+group and in any selection of groups, except where a sample carries
+[more ALT copies than chromosomes](../getting-started/understanding-output.md#multi-allelic-sites).
+`AC_REF` can be summed over groups there too, so take it from its column rather
+than from `AN − ΣAC`.
 
 !!! warning "Common mistakes"
     - **Summing `AF`.** Frequencies are not additive. Sum `AC` and `AN`, then divide.

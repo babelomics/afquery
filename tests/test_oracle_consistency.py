@@ -4,8 +4,11 @@ The oracle (tests/oracle.py) derives the expected counts from the VCF, BED and
 manifest text without importing afquery. Anything the database and the oracle
 disagree about is a real counting error, not a fixture that drifted.
 """
+import csv
+import io
 import shutil
 
+import cyvcf2
 import pytest
 
 from afquery.database import Database
@@ -243,6 +246,72 @@ def test_multiallelic_cohort_matches_oracle(tmp_path):
     # chrX:5000000: X_GC carries G and C on one allele, so it is a failed call
     got = {r.variant.alt: r for r in Database(str(db)).query("chrX", 5000000)}
     assert got["G"].N_FAIL == got["C"].N_FAIL == 1
+
+
+def _write_cohort(tmp_path, calls):
+    """Manifest of ``{name: (sex, [(chrom, pos, ref, alt, gt)])}``, all WGS."""
+    entries = []
+    for name, (sex, records) in calls.items():
+        vcf = tmp_path / f"{name}.vcf"
+        write_vcf(str(vcf), name, records)
+        entries.append((name, sex, "wgs", str(vcf), "E11.9"))
+    manifest = tmp_path / f"{next(iter(calls))}.tsv"
+    write_manifest(str(manifest), entries)
+    return manifest
+
+
+def test_snv_and_indel_at_one_position_match_oracle(tmp_path):
+    """A sample may carry more ALT copies than chromosomes: both alleles count, and
+    AC_REF does not go below its own reference alleles. Also through add-samples,
+    in the groups of a dump and in annotate."""
+    A, X, M = 1000, 5000000, 100
+    SNV, INS, DEL = ("A", "T"), ("A", "AG"), ("AG", "A")
+    first = {
+        "HOM_BOTH": ("male",   [("chr1", A, *SNV, "1/1"), ("chr1", A, *DEL, "1/1"),
+                                ("chrM", M, *SNV, "1"), ("chrM", M, *INS, "1")]),
+        "HOM_HET":  ("female", [("chr1", A, *SNV, "0/1"), ("chr1", A, *DEL, "1/1")]),
+        "HET_HET":  ("female", [("chr1", A, *SNV, "0/1"), ("chr1", A, *INS, "0/1")]),
+        "THREE":    ("female", [("chr1", A, *INS, "0/1"), ("chr1", A, *DEL, "1/1")]),
+        "SNV":      ("male",   [("chr1", A, *SNV, "0/1"), ("chrX", X, *SNV, "1")]),
+        "REF":      ("female", []),
+    }
+    added = {
+        "HEMI":     ("male",   [("chr1", A, *SNV, "1/1"), ("chr1", A, *INS, "0/1"),
+                                ("chrX", X, *SNV, "1"), ("chrX", X, *INS, "1/1")]),
+        "X_HET":    ("male",   [("chrX", X, *SNV, "1"), ("chrX", X, *INS, "0/1")]),
+        "MT_HET":   ("female", [("chrM", M, *SNV, "0/1"), ("chrM", M, *INS, "0/1")]),
+    }
+    db = tmp_path / "db"
+    run_preprocess(manifest_path=str(_write_cohort(tmp_path, first)), output_dir=str(db),
+                   genome_build="GRCh37", threads=1)
+    add_samples(str(db), str(_write_cohort(tmp_path, added)), threads=1)
+    cohort = oracle.Cohort(_write_cohort(tmp_path, first | added))
+    _assert_matches(db, cohort, label="SNV and indel")
+    _assert_matches(db, cohort, label="SNV and indel, fail as ref", fail_as_ref=True)
+
+    database = Database(str(db))
+    by_allele = {(r.variant.ref, r.variant.alt): r for r in database.query("chr1", A)}
+    # HOM_BOTH 2 + HOM_HET 1 + HET_HET 1 + SNV 1 + HEMI 2, out of 8 called samples
+    assert (by_allele[SNV].AC, by_allele[SNV].AN, by_allele[SNV].N_FAIL) == (7, 16, 1)
+    assert (by_allele[SNV].N_HET, by_allele[SNV].N_HOM_ALT) == (3, 2)
+    assert (by_allele[DEL].AC, by_allele[INS].AC) == (4, 2)
+    # SNV 1, REF 2, X_HET 2, MT_HET 2: AN is less than AC_REF + the sum of AC
+    assert {r.AC_REF for r in by_allele.values()} == {7}
+    # Only HEMI and SNV are called on chrX among the carriers; HEMI has no REF left
+    assert {r.AC_REF for r in database.query("chrX", X, sex="male")} == {1}
+    assert {(r.AC, r.N_HEMI) for r in database.query("chrX", X, sex="male")} == {(2, 2), (1, 1)}
+
+    out = io.StringIO()
+    database.dump(output=out, by_sex=True)
+    for row in csv.DictReader(io.StringIO(out.getvalue())):
+        assert int(row["AC_REF"]) == int(row["AC_REF_male"]) + int(row["AC_REF_female"])
+        assert int(row["AC_REF"]) == cohort.expect(
+            row["chrom"], int(row["pos"]), row["ref"], row["alt"])["AC_REF"]
+
+    write_vcf(str(tmp_path / "in.vcf"), "Q", [("chr1", A, *SNV, "0/1")])
+    database.annotate_vcf(str(tmp_path / "in.vcf"), str(tmp_path / "out.vcf"))
+    [v] = cyvcf2.VCF(str(tmp_path / "out.vcf"))
+    assert (v.INFO["AFQUERY_AC"], v.INFO["AFQUERY_AN"], v.INFO["AFQUERY_AC_REF"]) == (7, 16, 7)
 
 
 def test_sex_chromosome_cohort_matches_oracle(tmp_path):

@@ -156,7 +156,7 @@ Every query and annotated VCF reports:
 | `AC` | Alt-allele count over eligible samples (FILTER=PASS) |
 | `AN` | Total alleles considered, ploidy- and capture-aware |
 | `AF` | `AC / AN` |
-| `AC_REF` | Reference alleles at the position: `AN` minus the AC of every alt allele there (the reference frequency is `AC_REF / AN`) |
+| `AC_REF` | Reference alleles at the position: the alleles in `AN` not taken by any alt allele there (the reference frequency is `AC_REF / AN`) |
 | `N_HET` | Heterozygous PASS carriers (diploid) |
 | `N_HOM_ALT` | Homozygous-alt PASS carriers (diploid); every carrier on chrM |
 | `N_HEMI` | Hemizygous PASS carriers: males on chrX outside the PARs and on chrY |

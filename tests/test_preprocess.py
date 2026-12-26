@@ -424,11 +424,13 @@ class TestIngest:
         assert inconsistent == []
 
     def test_haploid_alleles_told_apart_by_ref(self, tmp_path):
-        """A SNV and a deletion with the same ALT string are two alleles."""
+        """Two deletions with the same ALT string are two alleles.
+
+        This used a SNV and a deletion, which no longer fail together."""
         vcf = tmp_path / "s0.vcf"
         _write_vcf(vcf, "S0", [
-            ("chrX", 5_000_000, "G", "A", "1"),
-            ("chrX", 5_000_000, "GA", "A", "1"),
+            ("chrX", 5_000_000, "AG", "A", "1"),
+            ("chrX", 5_000_000, "AGG", "A", "1"),
         ])
         _out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), "male", "GRCh37")
         assert inconsistent == ["chrX:5000000"]
@@ -517,6 +519,53 @@ class TestIngest:
         tbl = pq.read_table(out).to_pylist()
         assert inconsistent == ["chr1:1000"]
         assert [r["filter_pass"] for r in tbl] == [False, False, True]
+
+    @pytest.mark.parametrize("sex,chrom,pos,records,failed", [
+        # Diploid: up to two copies of each kind
+        ("female", "chr1", 1000, [("A", "T", "0|1"), ("A", "AG", "1|1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("AG", "A", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("AG", "A", "1/1")], False),
+        ("female", "chr1", 1000, [("A", "T,G", "1/2"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "AG,AGG", "1/2")], False),
+        ("female", "chrX", 5_000_000, [("A", "T", "1/1"), ("A", "AG", "0/1")], False),
+        ("male",   "chrX", 100_000,   [("A", "T", "1/1"), ("A", "AG", "0/1")], False),  # PAR
+        # Three copies of one kind
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "G", "0/1"), ("A", "AG", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "AG", "1/1"), ("AG", "A", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "AG", "1/1"), ("AG", "A", "0/1")], True),
+        # The kind is the change in length: TT for AA is a substitution, and so is
+        # the SNV of a record that also has an indel and is not trimmed
+        ("female", "chr1", 1000, [("AA", "TT", "1/1"), ("A", "G", "0/1")], True),
+        ("female", "chr1", 1000, [("AA", "TT", "1/1"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/2"), ("A", "AG", "0/1")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/1"), ("A", "C", "0/1")], True),
+        # One record with a SNV and an indel says how both chromosomes are
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/2")], False),
+        ("female", "chr1", 1000, [("AG", "TG,A", "1/1/2")], True),
+        # A repeated record that disagrees still fails
+        ("female", "chr1", 1000, [("A", "T", "0/1"), ("A", "T", "1/1"), ("A", "AG", "0/1")], True),
+        ("female", "chr1", 1000, [("A", "T", "1/1"), ("A", "AG", "0/1"), ("A", "AG", "0/0")], True),
+        # Haploid: one allele of each kind
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "AG", "1")], False),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1/1"), ("AG", "A", "1/1")], False),
+        ("male",   "chrY", 2_700_000, [("A", "T", "1"), ("A", "AG", "1/1")], False),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "G", "1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "AG", "1"), ("AG", "A", "1")], True),
+        ("male",   "chrX", 5_000_000, [("A", "T", "1"), ("A", "AG", "0/1")], True),
+        ("male",   "chrX", 5_000_000, [("AG", "TG,A", "1/2")], True),
+        # chrM: both in every mtDNA copy, or next to a heteroplasmic call
+        ("female", "chrM", 100, [("A", "T", "1/1"), ("A", "AG", "1")], False),
+        ("female", "chrM", 100, [("A", "T", "0/1"), ("A", "AG", "0/1")], True),
+        ("female", "chrM", 100, [("A", "T", "1/1"), ("A", "AG", "0/1")], True),
+        ("female", "chrM", 100, [("AG", "TG,A", "1/2")], True),
+    ])
+    def test_snv_and_indel_counted_apart(self, tmp_path, sex, chrom, pos, records, failed):
+        """They can lie on one chromosome, so together they may exceed the ploidy."""
+        vcf = tmp_path / "s0.vcf"
+        _write_vcf(vcf, "S0", [(chrom, pos, *record) for record in records])
+        out, _, inconsistent = ingest_sample(0, str(vcf), str(tmp_path), sex, "GRCh37")
+        assert inconsistent == ([f"{chrom}:{pos}"] if failed else [])
+        assert set(pq.read_table(out)["filter_pass"].to_pylist()) == {not failed}
 
 
 # ---------------------------------------------------------------------------
