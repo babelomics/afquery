@@ -88,7 +88,7 @@ See [Updating sample metadata](guides/update-database.md#update-sample-metadata)
 
 AFQuery has been tested with up to 50,000 samples. Bitmap operations remain fast at this scale because Roaring Bitmaps are highly compressed for sparse data. At 50K samples, a typical variant bitmap is ~64 KB.
 
-For cohorts larger than 50K, performance should remain sub-second for point queries, but build-phase memory requirements scale with cohort size. See [Performance Tuning](advanced/performance.md) and [Benchmarking](advanced/benchmarking.md) to measure latency on your own database.
+For cohorts larger than 50K, performance should remain sub-second for point queries, and build-phase memory hardly grows with the cohort, though time and temporary disk space do. See [Performance Tuning](advanced/performance.md) and [Benchmarking](advanced/benchmarking.md) to measure latency on your own database.
 
 ---
 
@@ -231,7 +231,7 @@ AFQuery is purpose-built for fast subcohort AF computation and is not a general-
 - **Not a genotype store**: AFQuery stores genotype summaries as bitmaps, not raw FORMAT fields. Use `variant-info` to list carriers and their genotype class (het/hom/hemi) at a specific position; for full per-sample VCF fields (GQ, DP, AD, etc.), consult the source VCFs.
 - **No statistical genetics**: AFQuery does not compute Hardy-Weinberg equilibrium, population stratification, or other statistical genetics metrics.
 - **Batch queries**: The `--from-file` batch mode supports variants across multiple chromosomes in a single call. Point queries (`--locus`) and region queries (`--region`) target a single position or range; for multi-position multi-chromosome lookups, use `--from-file`.
-- **Cohort size limit**: Performance at >100K samples has not been validated. Memory requirements for the build phase scale with cohort size.
+- **Cohort size limit**: Performance at >100K samples has not been validated. The temporary disk space of the build phase scales with cohort size.
 
 ---
 

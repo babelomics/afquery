@@ -6,18 +6,21 @@
 
 **Symptom:** `create-db` fails with `MemoryError`, `Out of memory`, or a DuckDB `Not enough memory to store` error.
 
-**Cause:** The per-worker DuckDB memory limit is too low for your cohort size or variant density.
+**Cause:** Usually, all the workers together need more memory than the machine has: up to `--build-threads` × `--build-memory`, by default all CPUs × 2 GB. The size of the cohort is rarely the cause, because a worker splits the genotypes that do not fit in `--build-memory`.
 
 **Fix:**
 
-- Lower the number of parallel build workers: `--build-threads 4`
-- Increase per-worker memory: `--build-memory 4GB`
-- Both together keep total RAM the same with fewer concurrent workers
+- If a worker was killed, lower the number of parallel build workers: `--build-threads 4`
+- If the error is a DuckDB `OutOfMemoryException`, increase per-worker memory: `--build-memory 4GB`
 
 ```bash
 # Instead of default (all CPUs × 2GB)
-afquery create-db ... --build-threads 8 --build-memory 4GB
+afquery create-db ... --build-threads 8
 ```
+
+Run the same command again to resume: the buckets already built are kept.
+
+Up to v0.9.0 the genotypes were not split, so cohorts of 100,000 genomes needed `--build-memory 8GB` and up to 15 GB per worker.
 
 See [Performance Tuning](advanced/performance.md) for sizing guidance.
 

@@ -9,19 +9,25 @@ The build phase is the most resource-intensive part of `create-db` and `update-d
 | Option | Default | Effect |
 |--------|---------|--------|
 | `--build-threads` | all CPUs | Number of parallel DuckDB workers |
-| `--build-memory` | `2GB` | DuckDB memory limit per worker |
+| `--build-memory` | `2GB` | Memory limit per worker |
 
 ### Memory Sizing
 
-Each worker processes one 1-Mbp bucket independently. Memory usage depends on cohort size and variant density:
+Each worker builds one 1-Mbp bucket at a time. The genotypes in a bucket grow with the cohort and the variant density, but the memory of a worker hardly does: a bucket with more genotypes than fit is copied to a temporary file and built a few positions at a time. The result is the same file.
 
-| Cohort size | Typical peak per worker |
-|-------------|------------------------|
-| 1K samples | ~200 MB |
-| 10K samples | ~500 MB |
-| 50K samples | ~1–2 GB |
+A part has up to 10 million genotypes, or fewer if `--build-memory` is under `2GB` (one per 200 bytes). The densest 1 Mbp of 100,000 simulated genomes has 147 million.
 
-Set `--build-memory` to the expected peak plus 20% headroom. For WGS with dense variant regions, use `4GB` or higher.
+| Cohort (simulated genomes, chr22) | Peak per worker | Peak in total, 16 workers |
+|-------------|------------------------|------|
+| 100K samples, default `--build-memory` | 1.3 GB | 15 GB |
+
+The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise `--build-memory` only if DuckDB reports `OutOfMemoryException`, which can happen if a single position has many millions of genotypes. On a machine with little memory, `512MB` also works, a little slower.
+
+Before the build, the ingested samples are merged into one file per chromosome in a single process, with a limit of 8 GB whatever `--build-memory` says.
+
+The temporary files are in `--tmp-dir`: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 4 GB with 16 workers).
+
+`update-db --add-samples` splits the genotypes of the new samples in the same way.
 
 ### Thread Scaling
 
@@ -32,8 +38,7 @@ afquery create-db \
   --manifest manifest.tsv \
   --output-dir ./db/ \
   --genome-build GRCh38 \
-  --build-threads 52 \
-  --build-memory 4GB
+  --build-threads 52
 ```
 
 !!! note "Worker capping"
@@ -52,14 +57,14 @@ Expected scaling (50K samples, 2,500 buckets, GRCh38):
 
 Scaling is near-linear up to ~32 cores; beyond that, disk I/O contention limits further gains.
 
-Total RAM required: `build_threads × build_memory`
+RAM required, at most: `build_threads × build_memory`, or 8 GB if that is more. Small cohorts need much less.
 
 ```bash
-# 16 threads × 2GB = 32 GB peak
-afquery create-db ... --build-threads 16 --build-memory 2GB
+# 16 threads × 2GB = up to 32 GB
+afquery create-db ... --build-threads 16
 
-# 8 threads × 4GB = 32 GB peak (better for dense WGS)
-afquery create-db ... --build-threads 8 --build-memory 4GB
+# 16 threads × 1GB = up to 16 GB
+afquery create-db ... --build-threads 16 --build-memory 1GB
 ```
 
 ### Ingest Phase
@@ -67,7 +72,7 @@ afquery create-db ... --build-threads 8 --build-memory 4GB
 The `--threads` option (distinct from `--build-threads`) controls VCF parsing parallelism. It uses `ProcessPoolExecutor`, each process reading one sample at a time. Set to the number of I/O-bound cores available. It also limits the later phases: the build never runs more than `--threads` workers, whatever `--build-threads` says.
 
 ```bash
-afquery create-db ... --threads 32 --build-threads 16 --build-memory 4GB
+afquery create-db ... --threads 32 --build-threads 16
 ```
 
 ---

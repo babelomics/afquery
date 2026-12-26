@@ -66,16 +66,16 @@ afquery create-db \
   --output-dir ./db/ \
   --genome-build GRCh38 \
   --build-threads 32 \
-  --build-memory 4GB
+  --build-memory 2GB
 ```
 
 | Option | Default | Recommendation |
 |--------|---------|----------------|
 | `--build-threads` | all CPUs | Set to `min(cpu_count, available_RAM_GB / 2)` |
-| `--build-memory` | `2GB` | Increase for dense WGS regions or large cohorts |
+| `--build-memory` | `2GB` | Memory limit per worker. The default is enough for large cohorts and dense WGS regions |
 | `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) and caps `--build-threads` |
 
-The build phase uses one DuckDB process per 1-Mbp bucket. With `--build-threads 32` and `--build-memory 4GB`, peak RAM usage is approximately `32 × 4 = 128 GB`.
+Each build worker handles one 1-Mbp bucket at a time, and splits it if its genotypes do not fit in `--build-memory`. With `--build-threads 32` and `--build-memory 2GB`, peak RAM usage is at most about `32 × 2 = 64 GB`. The merge of the samples, before the build, uses up to 8 GB. See [Performance Tuning](../advanced/performance.md#memory-sizing).
 
 ---
 

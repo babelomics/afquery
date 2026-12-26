@@ -3,7 +3,7 @@
 ## Requirements
 
 - Python 3.10 or later
-- For the build phase (`create-db`): 2–8 GB RAM per worker (see [Performance Tuning](../advanced/performance.md))
+- For the build phase (`create-db`): up to 2 GB RAM per worker, and 8 GB in total at least for large cohorts (see [Performance Tuning](../advanced/performance.md))
 
 ---
 
