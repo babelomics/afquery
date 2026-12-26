@@ -19,7 +19,7 @@ A part has up to 10 million genotypes, or fewer if `--build-memory` is under `2G
 
 | Cohort (simulated genomes, chr22) | Peak per worker | Peak in total, 16 workers |
 |-------------|------------------------|------|
-| 100K samples, default `--build-memory` | 1.3 GB | 15 GB |
+| 100K samples, default `--build-memory` | 0.9 GB | 12 GB |
 
 The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise `--build-memory` only if DuckDB reports `OutOfMemoryException`, which can happen if a single position has many millions of genotypes. On a machine with little memory, `512MB` also works, a little slower. Less than that saves little in dense regions, and is slower.
 
@@ -27,7 +27,7 @@ The default is enough for cohorts of any density we have measured, and more memo
 
 Before the build, the ingested samples are merged into one file per chromosome in a single process, with a limit of 8 GB whatever `--build-memory` says.
 
-The temporary files are in `--tmp-dir`: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 4 GB with 16 workers, plus the bitmaps of each bucket, up to 2 GB per worker in the worst case with `--min-covered`).
+The temporary files are in `--tmp-dir`: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 6 GB with 16 workers, plus the bitmaps of each bucket, up to 2 GB per worker in the worst case with `--min-covered`).
 
 `update-db` has no memory option and works in a single process:
 
