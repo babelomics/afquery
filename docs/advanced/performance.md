@@ -13,7 +13,7 @@ The build phase is the most resource-intensive part of `create-db` and `update-d
 
 ### Memory Sizing
 
-Each worker builds one 1-Mbp bucket at a time. The genotypes in a bucket grow with the cohort and the variant density, but the memory of a worker hardly does: a bucket with more genotypes than fit is copied to a temporary file and built a few positions at a time. The result is the same file.
+Each worker builds one 1-Mbp bucket at a time. The genotypes in a bucket grow with the cohort and the variant density, but the memory of a worker hardly does: a bucket with more genotypes than fit is copied to a temporary file and built a few positions at a time, and the bitmaps already built also go to temporary files. The result is the same file.
 
 A part has up to 10 million genotypes, or fewer if `--build-memory` is under `2GB` (one per 200 bytes). The densest 1 Mbp of 100,000 simulated genomes has 147 million.
 
@@ -21,13 +21,18 @@ A part has up to 10 million genotypes, or fewer if `--build-memory` is under `2G
 |-------------|------------------------|------|
 | 100K samples, default `--build-memory` | 1.3 GB | 15 GB |
 
-The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise `--build-memory` only if DuckDB reports `OutOfMemoryException`, which can happen if a single position has many millions of genotypes. On a machine with little memory, `512MB` also works, a little slower.
+The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise `--build-memory` only if DuckDB reports `OutOfMemoryException`, which can happen if a single position has many millions of genotypes. On a machine with little memory, `512MB` also works, a little slower. Less than that saves nothing: a worker takes about 290 MB before it reads any genotype.
+
+`--build-memory` needs a unit (`512MB`, `2GB`, `1.5GiB`) or a percentage of the memory of the machine for each worker (`5%`).
 
 Before the build, the ingested samples are merged into one file per chromosome in a single process, with a limit of 8 GB whatever `--build-memory` says.
 
-The temporary files are in `--tmp-dir`: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 4 GB with 16 workers).
+The temporary files are in `--tmp-dir`: the genotypes of all samples (15 GB for chr22 of 100,000 simulated genomes) and, while they are built, those of the buckets being split (about 4 GB with 16 workers, plus the bitmaps of each bucket, up to 2 GB per worker in the worst case with `--min-covered`).
 
-`update-db --add-samples` splits the genotypes of the new samples in the same way.
+`update-db` has no memory option and works in a single process:
+
+- `--add-samples` splits the genotypes of the new samples in the same way. Adding 1,000 samples to 10,000 took 2.4 GB, and adding 5,000 to 1,000 about the same.
+- `--remove-samples` and `--compact` load each 1-Mbp file whole, so their memory does grow with the cohort: about 1.8 GB with 10,000 samples of two kits and `--min-covered`. There the bitmap of samples without coverage takes up to 8 KB per variant and 65,536 samples.
 
 ### Thread Scaling
 

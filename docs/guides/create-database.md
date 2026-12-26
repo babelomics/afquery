@@ -72,7 +72,7 @@ afquery create-db \
 | Option | Default | Recommendation |
 |--------|---------|----------------|
 | `--build-threads` | all CPUs | Set to `min(cpu_count, available_RAM_GB / 2)` |
-| `--build-memory` | `2GB` | Memory limit per worker. The default is enough for large cohorts and dense WGS regions |
+| `--build-memory` | `2GB` | Memory limit per worker. The default is enough for large cohorts and dense WGS regions, and less than `512MB` saves nothing |
 | `--threads` | all CPUs | Controls ingest parallelism (VCF parsing) and caps `--build-threads` |
 
 Each build worker handles one 1-Mbp bucket at a time, and splits it if its genotypes do not fit in `--build-memory`. With `--build-threads 32` and `--build-memory 2GB`, peak RAM usage is at most about `32 × 2 = 64 GB`. The merge of the samples, before the build, uses up to 8 GB. See [Performance Tuning](../advanced/performance.md#memory-sizing).
