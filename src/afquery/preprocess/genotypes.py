@@ -6,7 +6,6 @@ above some number they are gathered for a few positions at a time.
 """
 import os
 import re
-import shutil
 from typing import Iterator
 
 import duckdb
@@ -65,8 +64,8 @@ def iter_variants(
     (dps, gqs, quals) if `quality`, with the lists sorted by sample.
 
     `source` is a path or glob, escaped for SQL, and `where` selects its rows.
-    `n_calls` is the number selected, if known. `work_dir` is a directory for this call
-    alone, removed at the end.
+    `n_calls` is the number selected, if known. `work_dir` is an existing directory for
+    this call alone, which the caller removes.
     """
     columns = ["gt_ac", "filter_pass"] + (["dp", "gq", "qual"] if quality else [])
     lists = ", ".join(f"list({c} ORDER BY sample_id)" for c in ["sample_id", *columns])
@@ -83,7 +82,6 @@ def iter_variants(
         while (row := con.fetchone()) is not None:
             yield row
 
-    os.makedirs(work_dir, exist_ok=True)
     try:
         if memory_limit:
             con.execute(f"SET memory_limit='{memory_limit}'")
@@ -117,4 +115,3 @@ def iter_variants(
             yield from variants(copy, f"WHERE pos BETWEEN {first} AND {last}", [])
     finally:
         con.close()
-        shutil.rmtree(work_dir, ignore_errors=True)

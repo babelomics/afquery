@@ -1,6 +1,7 @@
 """The genotypes are split to fit in memory, without changing the database."""
 import random
 import shutil
+import tracemalloc
 
 import duckdb
 import numpy as np
@@ -14,6 +15,7 @@ from afquery.preprocess import build, run_preprocess
 from afquery.preprocess.build import (
     build_all_parquets, build_chromosome_parquet, consolidate_temp_files,
 )
+from afquery.preprocess.columns import VariantColumns
 from afquery.preprocess.ingest import INGEST_SCHEMA
 from afquery.preprocess.update import add_samples
 
@@ -35,7 +37,7 @@ def _calls(seed: int) -> list[tuple]:
     maybe = lambda value: None if rng.random() < 0.2 else value
     rows = []
     for chrom in CHROMS:
-        for pos in rng.sample(range(1, 3000), 25) + rng.sample(range(999_990, 1_000_010), 8):
+        for pos in rng.sample(range(1, 3000), 25) + [999_998, 999_999, 1_000_000, 1_000_001, 1_999_999]:
             for alt in rng.sample(["A", "C", "G", "T", "AT", "ATTG"], rng.randint(1, 5)):
                 carriers = rng.sample(range(N_SAMPLES), rng.choice([1, 2, 5, N_SAMPLES]))
                 rows += [
@@ -82,6 +84,45 @@ def _set_part(monkeypatch, calls):
     monkeypatch.setattr("afquery.preprocess.genotypes.MAX_PART_CALLS", calls)
 
 
+def _check_content(variants_dir, ingested, techs, filters) -> None:
+    """Compare a database with the calls it was made from, gathered here in plain Python."""
+    expected: dict[tuple, list[set]] = {}
+    for path in ingested.glob("sample_*.parquet"):
+        for call in pq.read_table(path).to_pylist():
+            sets = expected.setdefault((call["chrom"], call["pos"], call["alt"]), [set() for _ in range(5)])
+            het, hom, fail, _, quality = sets
+            if not call["filter_pass"]:
+                fail.add(call["sample_id"])
+            elif call["gt_ac"]:
+                (het if call["gt_ac"] == 1 else hom).add(call["sample_id"])
+                limits = {f: filters[f"min_{f}"] for f in ("dp", "gq", "qual") if f"min_{f}" in filters}
+                if all(call[f] is not None and call[f] >= limit for f, limit in limits.items()):
+                    quality.add(call["sample_id"])
+    expected = {key: sets for key, sets in expected.items() if any(sets)}
+    for het, hom, fail, filtered, quality in expected.values():
+        for tech in techs.values():
+            tech = set(BitMap.deserialize(tech))
+            if len(quality & tech) < filters.get("min_covered", 0):
+                filtered |= tech - het - hom - fail
+
+    found = {}
+    for path in variants_dir.rglob("*.parquet"):
+        rows = pq.read_table(path).to_pylist()
+        assert [(r["pos"], r["alt"]) for r in rows] == sorted((r["pos"], r["alt"]) for r in rows)
+        chrom, bucket = path.stem, None
+        if path.parent != variants_dir:
+            chrom, bucket = path.parent.name, int(path.stem.removeprefix("bucket_"))
+        for row in rows:
+            assert row["ref"] == "N" and bucket in (None, row["pos"] // 1_000_000)
+            found[chrom, row["pos"], row["alt"]] = [
+                set(BitMap.deserialize(row[f"{name}_bitmap"]))
+                for name in ("het", "hom", "fail", "filtered", "quality_pass")]
+    assert found == expected
+    # The first and the last position of a bucket
+    for chrom in CHROMS:
+        assert {999_999, 1_000_000, 1_999_999} <= {pos for c, pos, _ in found if c == chrom}
+
+
 @pytest.mark.parametrize("filters", FILTERS.values(), ids=FILTERS)
 @pytest.mark.parametrize("source", ["hive", "samples"])
 @pytest.mark.parametrize("partitioned", [True, False])
@@ -101,9 +142,12 @@ def test_same_bytes_whatever_the_size_of_the_parts(
     (tmp_path / "whole").mkdir()
     whole = built("whole")
     assert len(whole) == len(CHROMS) * (2 if partitioned else 1) and not copies
+    _check_content(tmp_path / "whole", ingested, techs, filters)
     for part in (1, 200):  # 1 is less than the calls of any position
         _set_part(monkeypatch, part)
         assert built(f"parts_{part}") == whole
+    monkeypatch.setattr("afquery.preprocess.columns.SPILL_BYTES", 100)
+    assert built("spilled") == whole
     assert max(copies) > 20 and min(copies) < 10
     assert not list(tmp_path.rglob("calls.parquet"))
 
@@ -160,6 +204,60 @@ def test_what_does_not_fit_in_memory_goes_to_the_working_directory(tmp_path, mon
     assert not list((tmp_path / build.SCRATCH).iterdir())
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_duckdb_uses_the_directory_of_the_task(ingested, tmp_path, monkeypatch, split):
+    """Not the current directory, which may not be writable or have no space."""
+    from afquery import storage
+    from afquery.preprocess.genotypes import iter_variants
+    connections = []
+    connect = storage.connect
+    monkeypatch.setattr(storage, "connect", lambda *a, **kw: connections.append(connect(*a, **kw)) or connections[-1])
+    if split:
+        _set_part(monkeypatch, 10)
+    variants = iter_variants(f"{ingested}/sample_*.parquet", "", [], str(tmp_path / "it's"))
+    (tmp_path / "it's").mkdir()
+    next(variants)
+    used = connections[0].cursor().execute("SELECT current_setting('temp_directory')").fetchone()[0]
+    assert used == str(tmp_path / "it's" / "duckdb")
+    variants.close()
+
+
+def test_long_columns_are_not_held_in_memory(tmp_path):
+    """300 MB of bitmaps, as with thousands of samples without coverage in every row."""
+    rng = np.random.default_rng(0)
+    bitmaps = [rng.bytes(10_000) for _ in range(50)]
+    columns = [list(range(30_000)), ["A"] * 30_000, ["C"] * 30_000]
+    columns += [[b""] * 30_000 for _ in range(3)] + [[bitmaps[i % 50] for i in range(30_000)], [b""] * 30_000]
+    expected = tmp_path / "expected.parquet"
+    pq.write_table(build._make_table(*columns), expected, row_group_size=20_000)
+
+    (tmp_path / "work").mkdir()
+    tracemalloc.start()
+    before = pa.total_allocated_bytes()
+    with VariantColumns(str(tmp_path / "work")) as new:
+        for pos, ref, alt, *row in zip(*columns):
+            new.append(pos, ref, alt, row)
+        assert pa.total_allocated_bytes() - before < 1_000_000
+        new.write(tmp_path / "new.parquet", 20_000)
+    assert tracemalloc.get_traced_memory()[1] < 60_000_000
+    tracemalloc.stop()
+    assert (tmp_path / "new.parquet").read_bytes() == expected.read_bytes()
+    assert not list((tmp_path / "work").iterdir())
+
+
+def test_a_worker_left_alive_does_not_create_directories_again(ingested, tmp_path):
+    (tmp_path / "variants" / "chr1").mkdir(parents=True)
+    args = (f"{ingested}/sample_*.parquet", "WHERE chrom = ?", ["chr1"], 0, 1)
+    out = str(tmp_path / "variants" / "chr1" / "bucket_0.parquet")
+    with pytest.raises(FileNotFoundError):
+        build._build_one_bucket_worker(*args, out, str(tmp_path / "gone" / build.SCRATCH / "x"), 100, "1GB")
+    assert not (tmp_path / "gone").exists()
+    work = str(tmp_path / "work" / "x")
+    with pytest.raises(OSError):
+        build._build_one_bucket_worker(*args, str(tmp_path / "gone" / "chr1" / "b.parquet"), work, 100, "1GB")
+    assert not (tmp_path / "gone").exists() and not (tmp_path / "work" / "x").exists()
+
+
 def test_out_of_memory_says_which_option_to_change(ingested, tmp_path):
     consolidated = consolidate_temp_files(str(ingested), threads=1)
     with pytest.raises(RuntimeError, match="--build-memory 1KB"):
@@ -180,7 +278,7 @@ def test_temporary_files_are_always_removed(ingested, tmp_path, monkeypatch):
             with pytest.raises(MemoryError) as error:  # which keeps the frames that failed
                 build_chromosome_parquet("chr1", str(ingested), str(tmp_path / "variants"))
             assert error and not list(ingested.rglob("calls.parquet"))
-    assert not (tmp_path / "variants").exists()
+    assert not _files(tmp_path / "variants")
 
     # Those of a run that was killed are removed by the next one
     left = ingested / build.SCRATCH / "chr1_7"

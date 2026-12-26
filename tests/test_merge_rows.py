@@ -4,7 +4,7 @@ import pytest
 from pyroaring import BitMap
 
 from afquery.preprocess.build import _make_table
-from afquery.preprocess.update import _merge_rows_into_file
+from afquery.preprocess.update import _merge_and_recompute_file, _merge_rows_into_file
 
 NONE = BitMap()
 
@@ -44,9 +44,11 @@ def _merge(tmp_path, new_rows, stored=STORED, drop=(), min_covered=0, techs=None
     path, out = tmp_path / "in.parquet", tmp_path / "out.parquet"
     if stored:
         _write(path, stored, drop)
-    counts = _merge_rows_into_file(
-        str(path), new_rows, min_covered > 0, min_covered, techs, 100_000, Staged(out),
-    )
+    if min_covered:
+        counts = _merge_and_recompute_file(
+            str(path), new_rows, min_covered, techs, 100_000, Staged(out), str(tmp_path))
+    else:
+        counts = _merge_rows_into_file(str(path), new_rows, 100_000, Staged(out))
     return counts, _read(out) if out.exists() else None
 
 
@@ -109,3 +111,23 @@ def test_nothing_to_change_writes_nothing(tmp_path):
     assert _merge(tmp_path, []) == ((0, 0), None)
     done = [(10, "A", "C", {1}, set(), set(), {2}, {1})]
     assert _merge(tmp_path, [], done, min_covered=2, techs={0: BitMap([1, 2])}) == ((0, 0), None)
+
+
+def test_recomputing_merges_the_same_rows(tmp_path):
+    """With techs that no row can change, the result is that of the merge alone."""
+    new = [
+        (5, "G", "A", BitMap([7]), NONE, NONE, NONE),
+        (20, "ATT", "G", BitMap([7]), NONE, NONE, BitMap([7])),
+        (20, "A", "G", NONE, BitMap([7]), BitMap([8]), NONE),
+        (40, "G", "T", NONE, NONE, BitMap([7]), NONE),
+    ]
+    new.sort(key=lambda r: (r[0], r[2]))
+    stored = [(*r[:6], set(), r[7]) for r in STORED]
+    expected = _merge(tmp_path, new, stored)
+    assert expected[0] == (3, 1)
+    (tmp_path / "out.parquet").unlink()
+    assert _merge(tmp_path, new, stored, min_covered=1, techs={0: NONE}) == expected
+    # Also if the stored file is not in order, which none written by afquery is
+    _, rows = _merge(tmp_path, new, stored[::-1], min_covered=1, techs={0: NONE})
+    assert [(r[0], r[2]) for r in rows] == [(r[0], r[2]) for r in expected[1]]
+    assert sorted(map(str, rows)) == sorted(map(str, expected[1]))
