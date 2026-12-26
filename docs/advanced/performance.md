@@ -23,7 +23,7 @@ A part has up to 10 million genotypes, or fewer if `--build-memory` is under `2G
 
 The default is enough for cohorts of any density we have measured, and more memory does not make the build faster. Raise `--build-memory` only if DuckDB reports `OutOfMemoryException`, which can happen if a single position has many millions of genotypes. On a machine with little memory, `512MB` also works, a little slower. Less than that saves little in dense regions, and is slower.
 
-`--build-memory` needs a unit (`512MB`, `2GB`, `1.5GiB`) or a percentage of the memory of the machine for each worker (`5%`).
+`--build-memory` needs a number and a unit: `512MB`, `2GB`, `1.5GiB`.
 
 Before the build, the ingested samples are merged into one file per chromosome in a single process, with a limit of 8 GB whatever `--build-memory` says.
 

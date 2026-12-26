@@ -30,8 +30,8 @@ def check_memory_limit(value: str) -> None:
             con.execute(f"SET memory_limit='{value}'")
     except duckdb.Error as exc:
         raise ValueError(
-            f"Invalid memory limit '{value}': it must be a number and a unit, such as 512MB or "
-            "2GB, or a percentage of the memory of the machine, such as 5%"
+            f"Invalid memory limit '{value}': use a number and a unit, such as 512MB or 2GB "
+            f"({str(exc).splitlines()[0]})"
         ) from exc
     finally:
         con.close()
@@ -39,7 +39,7 @@ def check_memory_limit(value: str) -> None:
 
 def _part_calls(con: duckdb.DuckDBPyConnection) -> int:
     """Calls that can be gathered at once within the memory limit of the connection."""
-    # DuckDB writes any limit it accepts ('2GB', '50%') as, for example, '1.8 GiB'
+    # DuckDB writes any limit it accepts ('2GB', '1.5GiB') as, for example, '1.8 GiB'
     limit = con.execute("SELECT current_setting('memory_limit')").fetchone()[0]
     match = re.fullmatch(r"([\d.]+) (\w+)", limit)
     if match is None or match[2] not in _UNITS:

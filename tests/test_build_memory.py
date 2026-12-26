@@ -361,10 +361,24 @@ def test_invalid_memory_limit_stops_before_reading_anything(tmp_path, value):
     assert not (tmp_path / "db").exists()
 
 
-@pytest.mark.parametrize("value", ["2GB", "2gb", "1.5 GiB", "512MB", "2G", "50%", "none", "-1", ""])
+@pytest.mark.parametrize("value", ["2GB", "2gb", "1.5 GiB", "512MB", "2G", "none", "-1", ""])
 def test_valid_memory_limits(tmp_path, value):
     _write_vcf(tmp_path / "a.vcf", "a", [("chr1", 1000, "A", "C", "0/1")])
     (tmp_path / "manifest.tsv").write_text(
         f"sample_name\tsex\ttech_name\tvcf_path\tphenotype_codes\na\tmale\tWGS\t{tmp_path}/a.vcf\tx\n")
     run_preprocess(str(tmp_path / "manifest.tsv"), str(tmp_path / "db"), "GRCh38", threads=1, build_memory=value)
     assert (tmp_path / "db" / "variants" / "chr1" / "bucket_0.parquet").exists()
+
+
+def test_percentages_are_as_valid_as_in_duckdb():
+    """DuckDB accepts them from version 2, so the message must not suggest them."""
+    try:
+        duckdb.connect().execute("SET memory_limit='50%'")
+    except duckdb.Error:
+        with pytest.raises(ValueError, match="'50%'"):
+            genotypes.check_memory_limit("50%")
+    else:
+        genotypes.check_memory_limit("50%")
+    with pytest.raises(ValueError, match="such as 512MB or 2GB") as error:
+        genotypes.check_memory_limit("abc")
+    assert "percent" not in str(error.value) and "%" not in str(error.value)
